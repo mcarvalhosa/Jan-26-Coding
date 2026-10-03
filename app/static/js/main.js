@@ -1,0 +1,726 @@
+import { Chess } from "./vendor/chess.js";
+import { Board } from "./board.js";
+import { Engine, formatScore, negate, winPercent } from "./engine.js";
+
+const ENGINE_URL = "/engine/stockfish-18-lite-single.js";
+
+// Elo labels are rough guides; the lite engine at low skill plays loosely.
+const LEVELS = [
+  { name: "Iniciante (~800)", options: { UCI_LimitStrength: false, "Skill Level": 0 }, go: { depth: 1 } },
+  { name: "Principiante (~1100)", options: { UCI_LimitStrength: false, "Skill Level": 3 }, go: { depth: 4, movetime: 300 } },
+  { name: "Intermédio (~1400)", options: { "Skill Level": 20, UCI_LimitStrength: true, UCI_Elo: 1400 }, go: { movetime: 400 } },
+  { name: "Clube (~1700)", options: { "Skill Level": 20, UCI_LimitStrength: true, UCI_Elo: 1700 }, go: { movetime: 500 } },
+  { name: "Forte (~2000)", options: { "Skill Level": 20, UCI_LimitStrength: true, UCI_Elo: 2000 }, go: { movetime: 600 } },
+  { name: "Mestre (~2500)", options: { "Skill Level": 20, UCI_LimitStrength: true, UCI_Elo: 2500 }, go: { movetime: 800 } },
+];
+const ERRORS = ["inaccuracy", "mistake", "blunder"];
+const SERIOUS = ["mistake", "blunder"];
+const WARNINGS = {
+  allows_mate: "Este lance permite um xeque-mate.",
+  moved_piece_hangs: "A peça que estás a mover pode ficar pendurada.",
+  left_hanging: "Este lance deixa uma das tuas peças sem proteção.",
+  bad_trade: "Esta troca perde material.",
+  ignored_threat: "Há uma ameaça do adversário a que este lance não responde.",
+};
+
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const state = {
+  game: new Chess(),
+  human: "w",
+  level: 2,
+  phase: "idle", // human | reviewing | paused | bot | over
+  live: null, // latest engine analysis of the current position
+  insights: null,
+  hintLevel: 0,
+  reviews: [], // review per ply (human moves only)
+  lastReview: null,
+  preview: null,
+  whatIf: false,
+  hoverArrows: null,
+  coachAvailable: false,
+  token: 0, // bumped on new game / undo so stale async work is dropped
+};
+
+let board, analysis, bot, botLevelApplied = null;
+window.chessCoach = state; // handy for debugging in the browser console
+
+// ---------------------------------------------------------------- helpers
+
+const sanPt = (san) => san.replace(/[NBRQK]/g, (c) => ({ N: "C", B: "B", R: "T", Q: "D", K: "R" }[c]));
+const uciObj = (uci) => ({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
+
+function positionOf(chess) {
+  const position = {};
+  for (const row of chess.board()) {
+    for (const cell of row) if (cell) position[cell.square] = cell.color + cell.type;
+  }
+  return position;
+}
+
+function checkSquare(chess) {
+  return chess.inCheck() ? chess.findPiece({ type: "k", color: chess.turn() })[0] : null;
+}
+
+function pvToSan(fen, pv, max = 12) {
+  const chess = new Chess(fen);
+  const sans = [];
+  for (const uci of pv.slice(0, max)) {
+    try { sans.push(sanPt(chess.move(uciObj(uci)).san)); } catch { break; }
+  }
+  return sans;
+}
+
+function numbered(fen, sans) {
+  const [, turn, , , , full] = fen.split(" ");
+  let n = Number(full);
+  let white = turn === "w";
+  const out = [];
+  sans.forEach((san, i) => {
+    if (white) out.push(`${n}. ${san}`);
+    else out.push(i === 0 ? `${n}… ${san}` : san);
+    if (!white) n++;
+    white = !white;
+  });
+  return out;
+}
+
+async function api(path, body) {
+  const response = await fetch(path, {
+    method: body ? "POST" : "GET",
+    headers: body ? { "Content-Type": "application/json" } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!response.ok) throw new Error(`${path}: ${response.status}`);
+  return response.json();
+}
+
+function opt(id) { return $(id).checked; }
+
+function setStatus(text) { $("status").textContent = text; }
+function setThinking(on) { $("thinking").hidden = !on; }
+
+function loadSettings() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("chess-coach-settings") || "{}");
+    for (const [id, value] of Object.entries(saved)) {
+      const el = $(id);
+      if (!el) continue;
+      if (el.type === "checkbox") el.checked = value; else el.value = value;
+    }
+  } catch { /* storage unavailable: defaults are fine */ }
+}
+
+function saveSettings() {
+  const ids = ["opt-color", "opt-level", "opt-live", "opt-arrow", "opt-warn", "opt-pause", "opt-ai"];
+  const data = Object.fromEntries(ids.map((id) => [id, $(id).type === "checkbox" ? $(id).checked : $(id).value]));
+  try { localStorage.setItem("chess-coach-settings", JSON.stringify(data)); } catch { /* ignore */ }
+}
+
+// ---------------------------------------------------------------- rendering
+
+function renderBoard() {
+  if (state.preview) {
+    const frame = state.preview.frames[state.preview.index];
+    board.setPosition(frame.position);
+    board.setLastMove(frame.lastMove?.[0], frame.lastMove?.[1]);
+    board.setCheck(frame.check);
+    board.setInteractive(false);
+  } else {
+    const game = state.game;
+    board.setPosition(positionOf(game));
+    const last = game.history({ verbose: true }).at(-1);
+    board.setLastMove(last?.from, last?.to);
+    board.setCheck(checkSquare(game));
+    board.setInteractive(state.phase === "human");
+  }
+  renderMarks();
+}
+
+function renderMarks() {
+  const arrows = [];
+  const highlights = [];
+  if (state.preview) {
+    const next = state.preview.frames[state.preview.index + 1];
+    if (next) arrows.push({ from: next.lastMove[0], to: next.lastMove[1], color: "line" });
+  } else if (state.hoverArrows) {
+    arrows.push(...state.hoverArrows.arrows.map(([from, to]) => ({ from, to, color: "info" })));
+    highlights.push(...state.hoverArrows.squares.map((square) => ({ square, cls: "focus" })));
+  } else if (state.phase === "human") {
+    if (state.hintLevel >= 3 && state.insights) {
+      for (const item of state.insights.dangers) {
+        arrows.push(...item.arrows.map(([from, to]) => ({ from, to, color: "bad" })));
+        highlights.push(...item.squares.map((square) => ({ square, cls: "danger" })));
+      }
+      for (const item of state.insights.chances) {
+        arrows.push(...item.arrows.map(([from, to]) => ({ from, to, color: "info" })));
+        highlights.push(...item.squares.map((square) => ({ square, cls: "chance" })));
+      }
+    }
+    const best = state.live?.lines?.[0]?.pv?.[0];
+    if (best && opt("opt-arrow") && state.live.fen === state.game.fen()) {
+      arrows.push({ from: best.slice(0, 2), to: best.slice(2, 4), color: "best" });
+    }
+  }
+  board.setArrows(arrows);
+  board.setHighlights(highlights);
+}
+
+function whiteScore(line, fen) {
+  return fen.split(" ")[1] === "w" ? line.score : negate(line.score);
+}
+
+function renderEval() {
+  const bar = $("evalbar");
+  const live = state.live;
+  bar.classList.toggle("flipped", state.human === "b");
+  bar.classList.toggle("hidden-eval", !opt("opt-live"));
+  if (!live?.lines?.[0]) return;
+  const score = whiteScore(live.lines[0], live.fen);
+  $("evalbar-fill").style.height = `${winPercent(score)}%`;
+  $("evalbar-label").textContent = formatScore(score).replace("+", "");
+}
+
+function renderEngine() {
+  const list = $("lines");
+  const live = state.live;
+  $("engine-depth").textContent = live?.depth ? `profundidade ${live.depth}` : "";
+  if (!opt("opt-live")) {
+    list.innerHTML = `<li class="muted">Avaliação escondida (ativa nas Ajudas).</li>`;
+    return;
+  }
+  if (!live?.lines?.length) {
+    list.innerHTML = `<li class="muted">${state.phase === "bot" ? "O bot está a pensar…" : "…"}</li>`;
+    return;
+  }
+  list.innerHTML = "";
+  live.lines.forEach((line, i) => {
+    const li = document.createElement("li");
+    const sans = numbered(live.fen, pvToSan(live.fen, line.pv, 10));
+    li.innerHTML = `<span class="score">${formatScore(whiteScore(line, live.fen))}</span><span class="pv">${escapeHtml(sans.join(" "))}</span>`;
+    li.title = "Ver esta linha no tabuleiro";
+    li.addEventListener("click", () => startPreview(live.fen, line.pv.slice(0, 12), `Linha ${i + 1} do motor (${formatScore(whiteScore(line, live.fen))})`));
+    list.appendChild(li);
+  });
+}
+
+function renderMoves() {
+  const history = state.game.history({ verbose: true });
+  const startFull = 1;
+  const list = $("moves");
+  list.innerHTML = "";
+  for (let i = 0; i < history.length; i += 2) {
+    list.insertAdjacentHTML("beforeend", `<li class="num">${startFull + i / 2}.</li>`);
+    for (const ply of [i, i + 1]) {
+      const move = history[ply];
+      const review = state.reviews[ply];
+      const li = document.createElement("li");
+      li.className = `mv ${review?.classification || ""}`;
+      if (move) {
+        li.textContent = sanPt(move.san) + (review && ERRORS.includes(review.classification) ? review.symbol : "");
+        if (review) li.title = `${review.label}: ${review.summary}`;
+      }
+      list.appendChild(li);
+    }
+  }
+  list.scrollTop = list.scrollHeight;
+}
+
+function renderHints() {
+  const box = $("hints");
+  const hintBtn = $("btn-hint");
+  const labels = ["💡 Pedir pista", "💡 Mais uma pista", "💡 Mostrar solução", "💡 Solução à vista"];
+  hintBtn.textContent = labels[state.hintLevel];
+  hintBtn.disabled = state.phase !== "human" || state.hintLevel >= 3 || !!state.preview;
+
+  if (state.phase === "bot") { box.innerHTML = `<p class="muted">O bot está a pensar…</p>`; return; }
+  if (state.phase === "over") { box.innerHTML = `<p class="muted">Jogo terminado.</p>`; return; }
+  if (state.phase !== "human") { box.innerHTML = ""; return; }
+  const insights = state.insights;
+  if (!insights) { box.innerHTML = `<p class="muted">A olhar para a posição…</p>`; return; }
+
+  const field = ["nudge", "nudge", "hint", "solution"][state.hintLevel];
+  const items = [];
+  const seen = new Set();
+  const add = (item, cls) => {
+    const text = item[field];
+    if (!seen.has(text)) { seen.add(text); items.push(`<li class="${cls}">${escapeHtml(text)}</li>`); }
+  };
+  if (state.hintLevel === 0) {
+    // Automatic safety net: only the vague warning, never the answer.
+    if (opt("opt-warn")) insights.dangers.filter((d) => d.severity === "high").forEach((d) => add(d, "danger"));
+  } else {
+    insights.dangers.forEach((d) => add(d, "danger"));
+    insights.chances.forEach((c) => add(c, "chance"));
+    const best = state.live?.lines?.[0];
+    if (state.hintLevel >= 3 && best && state.live.fen === state.game.fen()) {
+      const san = pvToSan(state.live.fen, best.pv, 1)[0];
+      if (san) items.push(`<li class="chance">Sugestão do motor: <b>${escapeHtml(san)}</b>.</li>`);
+    }
+  }
+  if (!items.length) {
+    box.innerHTML = state.hintLevel === 0
+      ? `<p class="muted">A tua vez. Antes de jogar: que xeques, capturas e ameaças existem para os dois lados?</p>`
+      : `<p>Não há ameaças nem táticas imediatas. Pensa num plano: desenvolve peças, controla o centro, melhora a tua pior peça.</p>`;
+    return;
+  }
+  const levelName = ["Aviso", "Pista 1/3", "Pista 2/3", "Solução"][state.hintLevel];
+  box.innerHTML = `<div class="level">${levelName}</div><ul>${items.join("")}</ul>`;
+}
+
+function renderReview() {
+  const box = $("review");
+  const ctx = state.lastReview;
+  if (!ctx) { box.hidden = true; return; }
+  const { review, fen, uci, paused, hypothetical } = ctx;
+  box.hidden = false;
+  const errorish = ERRORS.includes(review.classification);
+  const facts = review.facts.map((f, i) => `<li data-fact="${i}">${escapeHtml(f.text)}</li>`).join("");
+  const bestLine = review.best_line_san?.length && review.classification !== "best"
+    ? `<p class="small">Melhor linha: ${escapeHtml(numbered(fen, review.best_line_san.slice(0, 8)).join(" "))}</p>` : "";
+  box.innerHTML = `
+    <div class="review-head">
+      ${hypothetical ? `<span class="badge">Simulação</span>` : ""}
+      <span class="badge ${review.classification}">${escapeHtml(review.label)} ${escapeHtml(review.symbol)}</span>
+      <span class="review-move">${escapeHtml(review.move_san)}</span>
+    </div>
+    <div class="winbar">Probabilidade de vitória: ${Math.round(review.win_before)}% → ${Math.round(review.win_after)}%</div>
+    ${facts ? `<ul class="facts">${facts}</ul>` : `<p>${escapeHtml(review.summary)}</p>`}
+    ${bestLine}
+    <div class="review-actions">
+      ${review.best_pv?.length && review.classification !== "best" ? `<button data-act="best">▶ Simular o melhor lance</button>` : ""}
+      ${errorish && review.reply_pv?.length ? `<button data-act="punish">⚔ Ver o castigo</button>` : ""}
+      ${state.coachAvailable ? `<button data-act="explain">🤖 Explicar com IA</button>` : ""}
+      ${!hypothetical && errorish ? `<button data-act="undo">↶ Tentar outra vez</button>` : ""}
+      ${paused ? `<button data-act="continue" class="primary">Continuar ▶</button>` : ""}
+    </div>
+    ${ctx.explanation ? `<p class="ai-text">${escapeHtml(ctx.explanation)}</p>` : ""}`;
+
+  box.querySelectorAll("[data-fact]").forEach((li) => {
+    const fact = review.facts[Number(li.dataset.fact)];
+    li.addEventListener("mouseenter", () => { state.hoverArrows = fact; renderMarks(); });
+    li.addEventListener("mouseleave", () => { state.hoverArrows = null; renderMarks(); });
+  });
+  box.querySelectorAll("[data-act]").forEach((btn) => btn.addEventListener("click", () => {
+    const act = btn.dataset.act;
+    if (act === "best") startPreview(fen, review.best_pv, `Melhor lance: ${review.best_move_san}`);
+    if (act === "punish") startPreview(fen, [uci, ...review.reply_pv], `Depois de ${review.move_san}, o adversário responde assim`);
+    if (act === "explain") explain(ctx, btn);
+    if (act === "undo") takeBack();
+    if (act === "continue") { ctx.paused = false; renderReview(); botTurn(); }
+  }));
+}
+
+function renderAll() {
+  renderBoard();
+  renderEval();
+  renderEngine();
+  renderMoves();
+  renderHints();
+  renderReview();
+  renderPreviewBar();
+  $("btn-whatif").setAttribute("aria-pressed", String(state.whatIf));
+  $("btn-whatif").disabled = state.phase !== "human" && !state.whatIf;
+  $("btn-undo").disabled = !state.game.history().some((_, i) => (i % 2 === 0) === (state.human === "w"));
+  $("tag-top").textContent = `Bot · ${LEVELS[state.level].name}`;
+  $("tag-bottom").textContent = state.whatIf ? "Tu · modo simulação (os lances não contam)" : "Tu";
+}
+
+// ---------------------------------------------------------------- preview
+
+function startPreview(fen, pv, title) {
+  stopPreviewTimer();
+  const chess = new Chess(fen);
+  const frames = [{ position: positionOf(chess), lastMove: null, check: checkSquare(chess) }];
+  const sans = [];
+  for (const uci of pv) {
+    let move;
+    try { move = chess.move(uciObj(uci)); } catch { break; }
+    sans.push(sanPt(move.san));
+    frames.push({ position: positionOf(chess), lastMove: [move.from, move.to], check: checkSquare(chess) });
+  }
+  if (frames.length < 2) return;
+  state.preview = { fen, frames, sans, title, index: 0, timer: null };
+  state.hoverArrows = null;
+  renderAll();
+  playPreview();
+}
+
+function renderPreviewBar() {
+  const bar = $("preview-bar");
+  const p = state.preview;
+  bar.hidden = !p;
+  if (!p) return;
+  $("preview-title").textContent = p.title;
+  const labels = numbered(p.fen, p.sans);
+  $("preview-moves").innerHTML = labels
+    .map((label, i) => `<span data-jump="${i + 1}" class="${i + 1 === p.index ? "current" : ""}">${escapeHtml(label)}</span>`)
+    .join(" ");
+  $("preview-moves").querySelectorAll("[data-jump]").forEach((el) => el.addEventListener("click", () => {
+    stopPreviewTimer();
+    p.index = Number(el.dataset.jump);
+    renderBoard();
+    renderPreviewBar();
+  }));
+  $("preview-play").textContent = p.timer ? "⏸" : "▶";
+}
+
+function playPreview() {
+  const p = state.preview;
+  if (!p) return;
+  if (p.index >= p.frames.length - 1) p.index = 0;
+  p.timer = setInterval(() => {
+    if (p.index >= p.frames.length - 1) { stopPreviewTimer(); renderPreviewBar(); return; }
+    p.index++;
+    renderBoard();
+    renderPreviewBar();
+  }, 900);
+  renderBoard();
+  renderPreviewBar();
+}
+
+function stopPreviewTimer() {
+  if (state.preview?.timer) { clearInterval(state.preview.timer); state.preview.timer = null; }
+}
+
+function exitPreview() {
+  stopPreviewTimer();
+  state.preview = null;
+  renderAll();
+  if (state.phase === "human") startLiveAnalysis();
+}
+
+function previewControl(action) {
+  const p = state.preview;
+  if (!p) return;
+  if (action === "exit") return exitPreview();
+  if (action === "play") { if (p.timer) stopPreviewTimer(); else playPreview(); renderPreviewBar(); return; }
+  stopPreviewTimer();
+  if (action === "start") p.index = 0;
+  if (action === "prev") p.index = Math.max(0, p.index - 1);
+  if (action === "next") p.index = Math.min(p.frames.length - 1, p.index + 1);
+  renderBoard();
+  renderPreviewBar();
+}
+
+// ---------------------------------------------------------------- game flow
+
+function startLiveAnalysis() {
+  const fen = state.game.fen();
+  analysis.search(fen, {
+    depth: 20,
+    multipv: 3,
+    onInfo: (snapshot) => {
+      if (state.game.fen() !== fen) return;
+      state.live = snapshot;
+      renderEval();
+      renderEngine();
+      if (!state.preview) renderMarks();
+    },
+  }).then((result) => {
+    if (result && state.game.fen() === fen) { state.live = result; renderEngine(); renderEval(); }
+  });
+}
+
+function startHumanTurn() {
+  state.phase = "human";
+  state.hintLevel = 0;
+  state.insights = null;
+  state.live = null;
+  renderAll();
+  const token = state.token;
+  const fen = state.game.fen();
+  api("/api/analysis/position", { fen })
+    .then((insights) => {
+      if (token !== state.token || state.game.fen() !== fen) return;
+      state.insights = insights;
+      renderHints();
+      renderMarks();
+    })
+    .catch((err) => { console.error(err); state.insights = { dangers: [], chances: [] }; renderHints(); });
+  if (!state.preview) startLiveAnalysis();
+}
+
+// Engine numbers for a move + server-side explanation.
+async function reviewMove(fen, uci) {
+  let pre = state.live;
+  if (!(pre && pre.fen === fen && pre.depth >= 12 && pre.lines[0])) {
+    pre = await analysis.search(fen, { depth: 12, movetime: 1500 });
+  }
+  const best = pre?.lines?.[0];
+  if (!best) return null;
+  const after = new Chess(fen);
+  after.move(uciObj(uci));
+  let reply = null;
+  if (!after.isGameOver()) {
+    const post = await analysis.search(after.fen(), { depth: 13, movetime: 1500 });
+    if (!post) return null;
+    reply = post.lines[0] || null;
+  }
+  const body = {
+    fen,
+    move: uci,
+    eval_before: best.score,
+    eval_after: reply ? negate(reply.score) : { cp: 0 },
+    best_move: best.pv[0],
+    best_pv: best.pv.slice(0, 12),
+    reply_pv: reply ? reply.pv.slice(0, 12) : [],
+  };
+  const review = await api("/api/analysis/move", body);
+  return { ...review, best_pv: body.best_pv, reply_pv: body.reply_pv };
+}
+
+function askConfirm(review) {
+  return new Promise((resolve) => {
+    const box = $("confirm");
+    const fact = review.facts.find((f) => WARNINGS[f.kind]);
+    const warning = fact ? WARNINGS[fact.kind] : `O motor considera este lance um ${review.label.toLowerCase()}.`;
+    box.hidden = false;
+    box.innerHTML = `
+      <p><b>⚠ Cuidado com ${escapeHtml(review.move_san)}!</b> ${escapeHtml(warning)}</p>
+      <p class="small">Antes de decidir: o que é que o adversário pode fazer a seguir?</p>
+      <div class="review-actions">
+        <button class="primary" data-choice="rethink">Repensar</button>
+        <button data-choice="play">Jogar mesmo assim</button>
+      </div>`;
+    box.querySelectorAll("[data-choice]").forEach((btn) => btn.addEventListener("click", () => {
+      box.hidden = true;
+      resolve(btn.dataset.choice === "play");
+    }));
+  });
+}
+
+async function onBoardMove(from, to) {
+  const chess = state.game;
+  const piece = chess.get(from);
+  let promotion = "";
+  if (piece?.type === "p" && (to[1] === "8" || to[1] === "1")) {
+    promotion = await board.askPromotion(piece.color, to);
+    if (!promotion) { renderBoard(); return; }
+  }
+  const uci = from + to + promotion;
+  if (state.whatIf) simulateWhatIf(uci);
+  else handleHumanMove(uci);
+}
+
+async function handleHumanMove(uci) {
+  const token = state.token;
+  const fen = state.game.fen();
+  state.phase = "reviewing";
+  state.lastReview = null;
+  $("confirm").hidden = true;
+
+  const tentative = new Chess(fen);
+  const move = tentative.move(uciObj(uci));
+  board.setPosition(positionOf(tentative));
+  board.setLastMove(move.from, move.to);
+  board.setCheck(checkSquare(tentative));
+  board.setInteractive(false);
+  board.setArrows([]);
+  board.setHighlights([]);
+  renderHints();
+  setThinking(true);
+
+  let review = null;
+  try { review = await reviewMove(fen, uci); } catch (err) { console.error(err); }
+  setThinking(false);
+  if (token !== state.token) return;
+
+  if (review && opt("opt-warn") && SERIOUS.includes(review.classification)) {
+    const playAnyway = await askConfirm(review);
+    if (token !== state.token) return;
+    if (!playAnyway) {
+      state.phase = "human";
+      renderAll();
+      startLiveAnalysis();
+      return;
+    }
+  }
+
+  const ply = state.game.history().length;
+  state.game.move(uciObj(uci));
+  state.reviews[ply] = review;
+  const pause = review && opt("opt-pause") && SERIOUS.includes(review.classification) && !state.game.isGameOver();
+  state.lastReview = review ? { review, fen, uci, paused: pause } : null;
+  if (review && state.coachAvailable && opt("opt-ai") && SERIOUS.includes(review.classification)) {
+    explain(state.lastReview);
+  }
+
+  if (state.game.isGameOver()) return endGame();
+  if (pause) {
+    state.phase = "paused";
+    state.live = null;
+    renderAll();
+    return;
+  }
+  botTurn();
+}
+
+async function simulateWhatIf(uci) {
+  const token = state.token;
+  const fen = state.game.fen();
+  board.setInteractive(false);
+  setThinking(true);
+  let review = null;
+  try { review = await reviewMove(fen, uci); } catch (err) { console.error(err); }
+  setThinking(false);
+  if (token !== state.token || state.game.fen() !== fen) return;
+  if (!review) { renderBoard(); return; }
+  state.lastReview = { review, fen, uci, hypothetical: true };
+  startPreview(fen, [uci, ...review.reply_pv.slice(0, 7)], `E se jogasses ${review.move_san}? (${review.label})`);
+}
+
+async function botTurn() {
+  state.phase = "bot";
+  state.live = null;
+  renderAll();
+  const token = state.token;
+  const fen = state.game.fen();
+  const level = LEVELS[state.level];
+  if (botLevelApplied !== state.level) {
+    await bot.setOptions(level.options);
+    botLevelApplied = state.level;
+  }
+  const started = performance.now();
+  const result = await bot.search(fen, level.go);
+  if (token !== state.token || !result?.bestmove) return;
+  await sleep(Math.max(0, 450 - (performance.now() - started)));
+  if (token !== state.token) return;
+  state.game.move(uciObj(result.bestmove));
+  if (state.game.isGameOver()) return endGame();
+  startHumanTurn();
+}
+
+function endGame() {
+  state.phase = "over";
+  const g = state.game;
+  let text;
+  if (g.isCheckmate()) text = g.turn() === state.human ? "Xeque-mate. O bot ganhou." : "Xeque-mate! Ganhaste. 🎉";
+  else if (g.isStalemate()) text = "Empate por afogamento (rei sem lances legais).";
+  else if (g.isThreefoldRepetition()) text = "Empate por repetição.";
+  else if (g.isInsufficientMaterial()) text = "Empate por material insuficiente.";
+  else text = "Empate.";
+  $("result").hidden = false;
+  $("result").textContent = text;
+  analysis.stop();
+  renderAll();
+}
+
+function takeBack() {
+  const history = state.game.history({ verbose: true });
+  if (!history.some((m) => m.color === state.human)) return;
+  state.token++;
+  bot.stop();
+  analysis.stop();
+  stopPreviewTimer();
+  state.preview = null;
+  state.lastReview = null;
+  $("confirm").hidden = true;
+  $("result").hidden = true;
+  while (state.game.history().length) {
+    const ply = state.game.history().length - 1;
+    const undone = state.game.undo();
+    state.reviews.length = ply;
+    if (undone.color === state.human) break;
+  }
+  if (state.game.turn() === state.human) startHumanTurn(); else botTurn();
+}
+
+async function explain(ctx, button) {
+  if (button) { button.disabled = true; button.textContent = "🤖 A pensar…"; }
+  try {
+    const result = await api("/api/coach/explain", { fen: ctx.fen, review: ctx.review });
+    ctx.explanation = result.text;
+  } catch (err) {
+    console.error(err);
+    ctx.explanation = "Não consegui obter a explicação agora.";
+  }
+  if (state.lastReview === ctx) renderReview();
+}
+
+async function newGame() {
+  state.token++;
+  stopPreviewTimer();
+  bot?.stop();
+  analysis?.stop();
+  const choice = $("opt-color").value;
+  state.human = choice === "random" ? (Math.random() < 0.5 ? "w" : "b") : choice;
+  state.level = Number($("opt-level").value);
+  state.game = new Chess();
+  Object.assign(state, { reviews: [], lastReview: null, preview: null, whatIf: false, live: null, insights: null, hoverArrows: null });
+  $("result").hidden = true;
+  $("confirm").hidden = true;
+  board.setOrientation(state.human);
+  await Promise.all([bot.newGame(), analysis.newGame()]);
+  if (state.human === "w") startHumanTurn(); else botTurn();
+}
+
+// ---------------------------------------------------------------- startup
+
+async function waitForEngine() {
+  for (;;) {
+    try {
+      const status = await api("/api/status");
+      state.coachAvailable = status.coach_available;
+      if (status.engine_ready) return;
+    } catch { /* server not ready */ }
+    setStatus("A descarregar o motor Stockfish (~7 MB, só da primeira vez)…");
+    await sleep(2000);
+  }
+}
+
+async function main() {
+  LEVELS.forEach((level, i) => $("opt-level").insertAdjacentHTML("beforeend", `<option value="${i}">${level.name}</option>`));
+  $("opt-level").value = "2";
+  loadSettings();
+
+  board = new Board($("board"), {
+    onMove: onBoardMove,
+    canDrag: (square) => state.game.get(square)?.color === state.human,
+    legalTargets: (square) => state.game.moves({ square, verbose: true }).map((m) => m.to),
+  });
+  board.setPosition(positionOf(state.game), { animate: false });
+
+  await waitForEngine();
+  setStatus("A iniciar o motor…");
+  analysis = new Engine(ENGINE_URL);
+  bot = new Engine(ENGINE_URL);
+  await Promise.all([analysis.init({ Hash: 32 }), bot.init({ Hash: 16 })]);
+  setStatus(`Stockfish 18 pronto · ${state.coachAvailable ? "Treinador IA ativo" : "IA desligada (define ANTHROPIC_API_KEY para ativar)"}`);
+  if (!state.coachAvailable) {
+    $("opt-ai").checked = false;
+    $("opt-ai").disabled = true;
+  }
+
+  $("btn-new").addEventListener("click", newGame);
+  $("btn-undo").addEventListener("click", takeBack);
+  $("btn-hint").addEventListener("click", () => {
+    state.hintLevel = Math.min(3, state.hintLevel + 1);
+    renderHints();
+    renderMarks();
+  });
+  $("btn-whatif").addEventListener("click", () => {
+    state.whatIf = !state.whatIf;
+    if (!state.whatIf && state.preview) exitPreview(); else renderAll();
+  });
+  document.querySelectorAll("[data-preview]").forEach((btn) => btn.addEventListener("click", () => previewControl(btn.dataset.preview)));
+  document.querySelectorAll("input[type=checkbox], select").forEach((el) => el.addEventListener("change", () => {
+    saveSettings();
+    if (!state.preview) renderAll();
+  }));
+  document.addEventListener("keydown", (e) => {
+    if (!state.preview) return;
+    if (e.key === "ArrowLeft") previewControl("prev");
+    if (e.key === "ArrowRight") previewControl("next");
+    if (e.key === "Escape") previewControl("exit");
+  });
+
+  await newGame();
+}
+
+main().catch((err) => {
+  console.error(err);
+  setStatus(`Erro ao iniciar: ${err.message}`);
+});
