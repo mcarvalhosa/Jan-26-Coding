@@ -1,0 +1,5 @@
+# Copy to .dev.vars for `npm run dev` (never commit .dev.vars).
+# Without a key the app works normally; only "Explicar com IA" is off.
+ANTHROPIC_API_KEY=
+# Optional: a password the app asks for before calling Claude.
+COACH_ACCESS_CODE=

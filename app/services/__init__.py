@@ -1,4 +1,0 @@
-"""
-Business logic services package.
-"""
-

@@ -2,11 +2,18 @@
 <html lang="pt-PT">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Treinador de Xadrez</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E2%99%9E%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/css/pieces.css">
-  <link rel="stylesheet" href="/css/app.css">
+  <meta name="theme-color" content="#3b7a57">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Xadrez">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="stylesheet" href="css/pieces.css">
+  <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
   <header class="topbar">
@@ -90,10 +97,13 @@
         <label class="toggle"><input type="checkbox" id="opt-warn" checked> Avisar antes de um erro grave</label>
         <label class="toggle"><input type="checkbox" id="opt-pause" checked> Pausar depois dos meus erros (o bot espera)</label>
         <label class="toggle"><input type="checkbox" id="opt-ai"> Explicação com IA automática nos erros</label>
+        <label class="code-row" id="ai-code-row" hidden>Código do treinador IA
+          <input type="password" id="opt-ai-code" autocomplete="off" placeholder="o código que definiste na Cloudflare">
+        </label>
       </div>
     </section>
   </main>
 
-  <script type="module" src="/js/main.js"></script>
+  <script type="module" src="js/main.js"></script>
 </body>
 </html>

@@ -1,8 +1,10 @@
 import { Chess } from "./vendor/chess.js";
 import { Board } from "./board.js";
 import { Engine, formatScore, negate, winPercent } from "./engine.js";
+import { positionInsights } from "./coach/tactics.js";
+import { reviewMove as explainMove } from "./coach/review.js";
 
-const ENGINE_URL = "/engine/stockfish-18-lite-single.js";
+const ENGINE_URL = "engine/stockfish-18-lite-single.js";
 
 // Elo labels are rough guides; the lite engine at low skill plays loosely.
 const LEVELS = [
@@ -41,6 +43,7 @@ const state = {
   whatIf: false,
   hoverArrows: null,
   coachAvailable: false,
+  coachNeedsCode: false,
   token: 0, // bumped on new game / undo so stale async work is dropped
 };
 
@@ -87,14 +90,15 @@ function numbered(fen, sans) {
   return out;
 }
 
-async function api(path, body) {
+async function api(path, body, headers = {}) {
   const response = await fetch(path, {
     method: body ? "POST" : "GET",
-    headers: body ? { "Content-Type": "application/json" } : {},
+    headers: body ? { "Content-Type": "application/json", ...headers } : headers,
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (!response.ok) throw new Error(`${path}: ${response.status}`);
-  return response.json();
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `${path}: ${response.status}`);
+  return data;
 }
 
 function opt(id) { return $(id).checked; }
@@ -114,7 +118,7 @@ function loadSettings() {
 }
 
 function saveSettings() {
-  const ids = ["opt-color", "opt-level", "opt-live", "opt-arrow", "opt-warn", "opt-pause", "opt-ai"];
+  const ids = ["opt-color", "opt-level", "opt-live", "opt-arrow", "opt-warn", "opt-pause", "opt-ai", "opt-ai-code"];
   const data = Object.fromEntries(ids.map((id) => [id, $(id).type === "checkbox" ? $(id).checked : $(id).value]));
   try { localStorage.setItem("chess-coach-settings", JSON.stringify(data)); } catch { /* ignore */ }
 }
@@ -432,14 +436,16 @@ function startHumanTurn() {
   renderAll();
   const token = state.token;
   const fen = state.game.fen();
-  api("/api/analysis/position", { fen })
-    .then((insights) => {
-      if (token !== state.token || state.game.fen() !== fen) return;
-      state.insights = insights;
-      renderHints();
-      renderMarks();
-    })
-    .catch((err) => { console.error(err); state.insights = { dangers: [], chances: [] }; renderHints(); });
+  // Let the board paint first; the detectors take a few milliseconds.
+  setTimeout(() => {
+    if (token !== state.token || state.game.fen() !== fen) return;
+    try { state.insights = positionInsights(fen); } catch (err) {
+      console.error(err);
+      state.insights = { dangers: [], chances: [] };
+    }
+    renderHints();
+    renderMarks();
+  }, 0);
   if (!state.preview) startLiveAnalysis();
 }
 
@@ -459,17 +465,15 @@ async function reviewMove(fen, uci) {
     if (!post) return null;
     reply = post.lines[0] || null;
   }
-  const body = {
+  return explainMove({
     fen,
     move: uci,
-    eval_before: best.score,
-    eval_after: reply ? negate(reply.score) : { cp: 0 },
-    best_move: best.pv[0],
-    best_pv: best.pv.slice(0, 12),
-    reply_pv: reply ? reply.pv.slice(0, 12) : [],
-  };
-  const review = await api("/api/analysis/move", body);
-  return { ...review, best_pv: body.best_pv, reply_pv: body.reply_pv };
+    evalBefore: best.score,
+    evalAfter: reply ? negate(reply.score) : { cp: 0 },
+    bestMove: best.pv[0],
+    bestPv: best.pv.slice(0, 12),
+    replyPv: reply ? reply.pv.slice(0, 12) : [],
+  });
 }
 
 function askConfirm(review) {
@@ -628,14 +632,38 @@ function takeBack() {
   if (state.game.turn() === state.human) startHumanTurn(); else botTurn();
 }
 
+// Explanations are cached per position+move so the same lesson is never paid twice.
+function cachedExplanation(key) {
+  try { return JSON.parse(localStorage.getItem("chess-coach-explanations") || "{}")[key] || null; } catch { return null; }
+}
+
+function storeExplanation(key, text) {
+  try {
+    const all = JSON.parse(localStorage.getItem("chess-coach-explanations") || "{}");
+    all[key] = text;
+    const keys = Object.keys(all);
+    for (const old of keys.slice(0, Math.max(0, keys.length - 300))) delete all[old];
+    localStorage.setItem("chess-coach-explanations", JSON.stringify(all));
+  } catch { /* storage unavailable */ }
+}
+
 async function explain(ctx, button) {
+  const key = `${ctx.fen}|${ctx.uci}`;
+  const cached = cachedExplanation(key);
+  if (cached) {
+    ctx.explanation = cached;
+    if (state.lastReview === ctx) renderReview();
+    return;
+  }
   if (button) { button.disabled = true; button.textContent = "🤖 A pensar…"; }
   try {
-    const result = await api("/api/coach/explain", { fen: ctx.fen, review: ctx.review });
-    ctx.explanation = result.text;
+    const result = await api("api/coach/explain", { fen: ctx.fen, review: ctx.review },
+      { "x-coach-code": $("opt-ai-code").value.trim() });
+    ctx.explanation = result.text || ctx.review.summary;
+    if (result.text) storeExplanation(key, result.text);
   } catch (err) {
     console.error(err);
-    ctx.explanation = "Não consegui obter a explicação agora.";
+    ctx.explanation = `Não consegui obter a explicação: ${err.message}`;
   }
   if (state.lastReview === ctx) renderReview();
 }
@@ -659,15 +687,14 @@ async function newGame() {
 
 // ---------------------------------------------------------------- startup
 
-async function waitForEngine() {
-  for (;;) {
-    try {
-      const status = await api("/api/status");
-      state.coachAvailable = status.coach_available;
-      if (status.engine_ready) return;
-    } catch { /* server not ready */ }
-    setStatus("A descarregar o motor Stockfish (~7 MB, só da primeira vez)…");
-    await sleep(2000);
+// The coach API only exists when deployed with the Worker and a key.
+async function checkCoach() {
+  try {
+    const status = await api("api/coach/status");
+    state.coachAvailable = status.available;
+    state.coachNeedsCode = status.needs_code;
+  } catch {
+    state.coachAvailable = false;
   }
 }
 
@@ -683,16 +710,20 @@ async function main() {
   });
   board.setPosition(positionOf(state.game), { animate: false });
 
-  await waitForEngine();
-  setStatus("A iniciar o motor…");
+  if ("serviceWorker" in navigator && location.protocol === "https:") {
+    navigator.serviceWorker.register("sw.js").catch((err) => console.warn("Service worker", err));
+  }
+  setStatus("A carregar o motor Stockfish…");
+  await checkCoach();
   analysis = new Engine(ENGINE_URL);
   bot = new Engine(ENGINE_URL);
   await Promise.all([analysis.init({ Hash: 32 }), bot.init({ Hash: 16 })]);
-  setStatus(`Stockfish 18 pronto · ${state.coachAvailable ? "Treinador IA ativo" : "IA desligada (define ANTHROPIC_API_KEY para ativar)"}`);
+  setStatus(`Stockfish 18 pronto · ${state.coachAvailable ? "Treinador IA ativo" : "Treinador IA desligado"}`);
   if (!state.coachAvailable) {
     $("opt-ai").checked = false;
     $("opt-ai").disabled = true;
   }
+  $("ai-code-row").hidden = !(state.coachAvailable && state.coachNeedsCode);
 
   $("btn-new").addEventListener("click", newGame);
   $("btn-undo").addEventListener("click", takeBack);
@@ -706,9 +737,11 @@ async function main() {
     if (!state.whatIf && state.preview) exitPreview(); else renderAll();
   });
   document.querySelectorAll("[data-preview]").forEach((btn) => btn.addEventListener("click", () => previewControl(btn.dataset.preview)));
-  document.querySelectorAll("input[type=checkbox], select").forEach((el) => el.addEventListener("change", () => {
+  document.querySelectorAll("input, select").forEach((el) => el.addEventListener("change", () => {
     saveSettings();
-    if (!state.preview) renderAll();
+    // Re-rendering on the text field's change (fired on blur) would swallow
+    // the click that caused the blur, e.g. on "Explicar com IA".
+    if (el.type !== "password" && !state.preview) renderAll();
   }));
   document.addEventListener("keydown", (e) => {
     if (!state.preview) return;
