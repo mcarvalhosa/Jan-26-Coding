@@ -481,12 +481,20 @@ async function reviewMove(fen, uci) {
   });
 }
 
+// On a phone the coach panel sits under the board: bring it into view when
+// it has a warning or a review, without scrolling the board away if it fits.
+function revealCoach() {
+  if (!window.matchMedia("(max-width: 960px)").matches) return;
+  requestAnimationFrame(() => $("panel-coach").scrollIntoView({ behavior: "smooth", block: "nearest" }));
+}
+
 function askConfirm(review) {
   return new Promise((resolve) => {
     const box = $("confirm");
     const fact = review.facts.find((f) => WARNINGS[f.kind]);
     const warning = fact ? WARNINGS[fact.kind] : `O motor considera este lance um ${review.label.toLowerCase()}.`;
     box.hidden = false;
+    revealCoach();
     box.innerHTML = `
       <p><b>⚠ Cuidado com ${escapeHtml(review.move_san)}!</b> ${escapeHtml(warning)}</p>
       <p class="small">Antes de decidir: o que é que o adversário pode fazer a seguir?</p>
@@ -554,6 +562,7 @@ async function handleHumanMove(uci) {
   if (review) Object.assign(review, { fen, uci, number: Math.floor(ply / 2) + 1 });
   const pause = review && opt("opt-pause") && SERIOUS.includes(review.classification) && !state.game.isGameOver();
   state.lastReview = review ? { review, fen, uci, paused: pause } : null;
+  if (review && ERRORS.includes(review.classification)) revealCoach();
   if (review && state.coachAvailable && opt("opt-ai") && SERIOUS.includes(review.classification)) {
     explain(state.lastReview);
   }
@@ -906,6 +915,7 @@ async function main() {
     state.hintLevel = Math.min(3, state.hintLevel + 1);
     renderHints();
     renderMarks();
+    revealCoach();
   });
   $("btn-whatif").addEventListener("click", () => {
     state.whatIf = !state.whatIf;

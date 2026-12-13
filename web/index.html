@@ -17,8 +17,10 @@
 </head>
 <body>
   <header class="topbar">
-    <h1>♞ Treinador de Xadrez</h1>
-    <span id="status" class="status">A carregar…</span>
+    <div class="brand">
+      <h1>♞ Treinador de Xadrez</h1>
+      <span id="status" class="status">A carregar…</span>
+    </div>
   </header>
 
   <main class="layout">
@@ -50,17 +52,17 @@
 
       <div class="board-actions">
         <button id="btn-hint">💡 Pedir pista</button>
-        <button id="btn-whatif" aria-pressed="false" title="Experimenta um lance sem o jogar: vês a resposta do motor e a avaliação">🔮 E se eu jogar…?</button>
-        <button id="btn-undo">↶ Voltar atrás</button>
+        <button id="btn-whatif" aria-pressed="false" title="Experimenta um lance sem o jogar: vês a resposta do motor e a avaliação">🔮 E se…?</button>
+        <button id="btn-undo" title="Desfazer o teu último lance">↶ Voltar</button>
       </div>
     </section>
 
     <section class="side">
       <div class="panel" id="panel-coach">
         <h2>Treinador</h2>
+        <div id="confirm" class="confirm" hidden></div>
         <div id="hints" class="hints"><p class="muted">Faz o teu lance. Pede uma pista se quiseres ajuda.</p></div>
         <div id="review" class="review" hidden></div>
-        <div id="confirm" class="confirm" hidden></div>
       </div>
 
       <div class="panel" id="panel-engine">

@@ -361,3 +361,37 @@ button.wide { width: 100%; margin-top: 10px; }
 .err-move { font-weight: 600; }
 .err-text { font-size: 13px; color: var(--muted); }
 claude-header.topbar { display: flex; }
+
+/* ---- phone layout ----
+   Order on a phone: board, coach panel, actions, then the rest, so the
+   warnings and reviews sit right under the board instead of a scroll away. */
+button { touch-action: manipulation; }
+.brand { display: flex; flex-direction: column; min-width: 0; }
+@media (max-width: 960px) {
+  .layout { gap: 8px; padding: 8px max(8px, env(safe-area-inset-right, 0px)) 24px max(8px, env(safe-area-inset-left, 0px)); }
+  .board-area, .side { display: contents; }
+  .board-area > * { order: 0; }
+  #panel-coach { order: 1; }
+  .board-actions { order: 2; }
+  .side > .panel:not(#panel-coach) { order: 3; }
+  .player-tag { font-size: 13px; padding: 0 0 0 20px; }
+  .board-row { gap: 6px; }
+  .evalbar { width: 14px; }
+  .evalbar-label { font-size: 9px; }
+  .preview-bar { margin: 0; }
+  .board-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; padding: 0; gap: 6px; }
+  .board-actions button { padding: 10px 4px; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .panel { padding: 10px 12px; }
+  #panel-coach { min-height: 56px; }
+}
+@media (max-width: 600px) {
+  .topbar { flex-direction: row; align-items: center; padding: 6px 12px; gap: 8px; }
+  .topbar h1 { font-size: 16px; }
+  .brand { flex: 1; }
+  .status { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+@media (max-width: 960px) {
+  /* While a warning asks "play it anyway?", show only the warning. */
+  #confirm:not([hidden]) { margin-top: 0; }
+  #confirm:not([hidden]) ~ .hints, #confirm:not([hidden]) ~ .review { display: none; }
+}
