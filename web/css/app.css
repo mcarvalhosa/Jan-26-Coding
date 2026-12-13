@@ -32,7 +32,19 @@
   }
 }
 
+:root[data-theme="dark"] {
+    --bg: #1d1c1a;
+    --panel: #272522;
+    --text: #ece8e1;
+    --muted: #a39b90;
+    --border: #3a3733;
+    --sq-light: #d9c7a1;
+    --sq-dark: #9c7655;
+    --shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 body {
   margin: 0;
@@ -285,7 +297,7 @@ select {
 .facts li { margin: 3px 0; cursor: default; }
 .facts li:hover { text-decoration: underline dotted; }
 .review-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.ai-text { margin: 8px 0 0; padding: 8px 10px; border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); border-radius: 4px; }
+.ai-text { white-space: pre-line;  margin: 8px 0 0; padding: 8px 10px; border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); border-radius: 4px; }
 
 .confirm {
   margin-top: 10px;
@@ -331,3 +343,21 @@ select {
 .moves .mv.inaccuracy { color: var(--inaccuracy); font-weight: 700; }
 .moves .mv.best, .moves .mv.excellent { color: var(--best); }
 .result { margin-top: 8px; font-weight: 700; }
+
+/* ---- game review ---- */
+button.wide { width: 100%; margin-top: 10px; }
+.tally { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+.tally div { border: 1px solid var(--border); border-radius: 8px; padding: 6px 4px; text-align: center; }
+.tally b { display: block; font-size: 22px; line-height: 1.1; }
+.tally span { font-size: 12px; color: var(--muted); }
+.tally .inaccuracy b { color: var(--inaccuracy); }
+.tally .mistake b { color: var(--mistake); }
+.tally .blunder b { color: var(--blunder); }
+.error-list { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 6px; }
+.error-list button { width: 100%; text-align: left; display: grid; gap: 2px; border-left: 4px solid var(--border); }
+.error-list button.inaccuracy { border-left-color: var(--inaccuracy); }
+.error-list button.mistake { border-left-color: var(--mistake); }
+.error-list button.blunder { border-left-color: var(--blunder); }
+.err-move { font-weight: 600; }
+.err-text { font-size: 13px; color: var(--muted); }
+claude-header.topbar { display: flex; }

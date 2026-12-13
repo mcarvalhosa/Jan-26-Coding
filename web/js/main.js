@@ -3,6 +3,7 @@ import { Board } from "./board.js";
 import { Engine, formatScore, negate, winPercent } from "./engine.js";
 import { positionInsights } from "./coach/tactics.js";
 import { reviewMove as explainMove } from "./coach/review.js";
+import { SYSTEM_PROMPT, buildLessonPrompt, buildPrompt, sanitize, sanitizeGame } from "./coach/prompt.js";
 
 const ENGINE_URL = "engine/stockfish-18-lite-single.js";
 
@@ -44,6 +45,8 @@ const state = {
   hoverArrows: null,
   coachAvailable: false,
   coachNeedsCode: false,
+  coach: null, // { via: "claude", sample } inside claude.ai, { via: "worker" } on Cloudflare
+  gameReview: null, // { open, lesson, loading } for the end-of-game review panel
   token: 0, // bumped on new game / undo so stale async work is dropped
 };
 
@@ -297,10 +300,11 @@ function renderReview() {
       ${review.best_pv?.length && review.classification !== "best" ? `<button data-act="best">▶ Simular o melhor lance</button>` : ""}
       ${errorish && review.reply_pv?.length ? `<button data-act="punish">⚔ Ver o castigo</button>` : ""}
       ${state.coachAvailable ? `<button data-act="explain">🤖 Explicar com IA</button>` : ""}
-      ${!hypothetical && errorish ? `<button data-act="undo">↶ Tentar outra vez</button>` : ""}
+      ${!hypothetical && !ctx.historic && errorish ? `<button data-act="undo">↶ Tentar outra vez</button>` : ""}
       ${paused ? `<button data-act="continue" class="primary">Continuar ▶</button>` : ""}
     </div>
-    ${ctx.explanation ? `<p class="ai-text">${escapeHtml(ctx.explanation)}</p>` : ""}`;
+    ${ctx.explanation ? `<p class="ai-text">${escapeHtml(ctx.explanation)}</p>` : ""}
+    ${ctx.historic ? `<p class="muted small">Lance ${ctx.number} da partida. Usa os botões para ver a linha no tabuleiro.</p>` : ""}`;
 
   box.querySelectorAll("[data-fact]").forEach((li) => {
     const fact = review.facts[Number(li.dataset.fact)];
@@ -325,6 +329,7 @@ function renderAll() {
   renderHints();
   renderReview();
   renderPreviewBar();
+  renderGameReview();
   $("btn-whatif").setAttribute("aria-pressed", String(state.whatIf));
   $("btn-whatif").disabled = state.phase !== "human" && !state.whatIf;
   $("btn-undo").disabled = !state.game.history().some((_, i) => (i % 2 === 0) === (state.human === "w"));
@@ -546,6 +551,7 @@ async function handleHumanMove(uci) {
   const ply = state.game.history().length;
   state.game.move(uciObj(uci));
   state.reviews[ply] = review;
+  if (review) Object.assign(review, { fen, uci, number: Math.floor(ply / 2) + 1 });
   const pause = review && opt("opt-pause") && SERIOUS.includes(review.classification) && !state.game.isGameOver();
   state.lastReview = review ? { review, fen, uci, paused: pause } : null;
   if (review && state.coachAvailable && opt("opt-ai") && SERIOUS.includes(review.classification)) {
@@ -609,6 +615,9 @@ function endGame() {
   $("result").hidden = false;
   $("result").textContent = text;
   analysis.stop();
+  state.result = text;
+  saveGameToHistory(text);
+  state.gameReview = { open: true, lesson: null, loading: false };
   renderAll();
 }
 
@@ -621,6 +630,7 @@ function takeBack() {
   stopPreviewTimer();
   state.preview = null;
   state.lastReview = null;
+  state.gameReview = null;
   $("confirm").hidden = true;
   $("result").hidden = true;
   while (state.game.history().length) {
@@ -647,6 +657,34 @@ function storeExplanation(key, text) {
   } catch { /* storage unavailable */ }
 }
 
+// Asks the coach. Inside claude.ai the page uses the viewer's own Claude
+// plan (no API key, no bill); on Cloudflare it goes through the Worker.
+async function askCoach(kind, body, onText) {
+  if (state.coach?.via === "claude") {
+    const payload = kind === "lesson" ? sanitizeGame(body) : sanitize(body);
+    const task = kind === "lesson" ? buildLessonPrompt(payload) : buildPrompt(payload);
+    try {
+      const { text } = await state.coach.sample(`${SYSTEM_PROMPT}\n\n${task}`, {
+        onText: ({ text }) => onText?.(text),
+        cache: { gcTime: 86400000 },
+      });
+      return text.trim();
+    } catch (err) {
+      if (["not_granted", "sampling_disabled", "not_declared", "capability_disabled", "capability_removed"].includes(err?.code)) {
+        state.coachAvailable = false;
+        $("opt-ai").checked = false;
+        $("opt-ai").disabled = true;
+        throw new Error("o treinador IA não foi autorizado nesta página.");
+      }
+      if (err?.code === "rate_limited") throw new Error("atingiste o limite de utilização do Claude por agora. Tenta mais tarde.");
+      if (err?.code === "refused") throw new Error("o Claude não quis responder a este pedido.");
+      throw new Error("a ligação ao Claude falhou. Tenta outra vez.");
+    }
+  }
+  const result = await api("api/coach/explain", { kind, ...body }, { "x-coach-code": $("opt-ai-code").value.trim() });
+  return result.text;
+}
+
 async function explain(ctx, button) {
   const key = `${ctx.fen}|${ctx.uci}`;
   const cached = cachedExplanation(key);
@@ -656,16 +694,132 @@ async function explain(ctx, button) {
     return;
   }
   if (button) { button.disabled = true; button.textContent = "🤖 A pensar…"; }
+  const show = (text) => {
+    ctx.explanation = text;
+    if (state.lastReview !== ctx) return;
+    const el = $("review").querySelector(".ai-text");
+    if (el) el.textContent = text; else renderReview();
+  };
   try {
-    const result = await api("api/coach/explain", { fen: ctx.fen, review: ctx.review },
-      { "x-coach-code": $("opt-ai-code").value.trim() });
-    ctx.explanation = result.text || ctx.review.summary;
-    if (result.text) storeExplanation(key, result.text);
+    const text = await askCoach("explain", { fen: ctx.fen, review: ctx.review }, show);
+    ctx.explanation = text || ctx.review.summary;
+    if (text) storeExplanation(key, text);
   } catch (err) {
     console.error(err);
     ctx.explanation = `Não consegui obter a explicação: ${err.message}`;
   }
   if (state.lastReview === ctx) renderReview();
+}
+
+// ---------------------------------------------------------------- game review
+
+const HISTORY_KEY = "chess-coach-history";
+
+function loadHistory() {
+  try { return JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]"); } catch { return []; }
+}
+
+function gameErrors() {
+  return state.reviews.filter((r) => r && ERRORS.includes(r.classification));
+}
+
+function saveGameToHistory(result) {
+  const reviews = state.reviews.filter(Boolean);
+  if (!reviews.length) return;
+  const entry = {
+    date: Date.now(),
+    result,
+    level: state.level,
+    color: state.human,
+    moves: reviews.length,
+    counts: Object.fromEntries(["blunder", "mistake", "inaccuracy"].map((c) => [c, reviews.filter((r) => r.classification === c).length])),
+    kinds: gameErrors().flatMap((r) => r.facts.map((f) => f.kind)),
+  };
+  try {
+    const history = [...loadHistory(), entry].slice(-30);
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+  } catch { /* storage unavailable */ }
+}
+
+const KIND_NAMES = {
+  allows_mate: "deixar mate",
+  bad_trade: "trocas que perdem material",
+  moved_piece_hangs: "mexer uma peça para uma casa onde fica pendurada",
+  ignored_threat: "ignorar ameaças do adversário",
+  left_hanging: "deixar peças sem defesa",
+  better_move: "não ver um lance melhor",
+};
+
+function recurringPatterns() {
+  const counts = {};
+  for (const game of loadHistory().slice(-10)) {
+    for (const kind of game.kinds || []) if (KIND_NAMES[kind]) counts[KIND_NAMES[kind]] = (counts[KIND_NAMES[kind]] || 0) + 1;
+  }
+  return counts;
+}
+
+function renderGameReview() {
+  const panel = $("panel-game");
+  const gr = state.gameReview;
+  const reviews = state.reviews.filter(Boolean);
+  $("btn-review").disabled = !reviews.length;
+  if (!gr?.open || !reviews.length) { panel.hidden = true; return; }
+  panel.hidden = false;
+  const errors = gameErrors();
+  const count = (c) => reviews.filter((r) => r.classification === c).length;
+  const good = reviews.filter((r) => !ERRORS.includes(r.classification)).length;
+  const patterns = Object.entries(recurringPatterns()).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  const games = loadHistory().length;
+  $("game-review").innerHTML = `
+    <div class="tally">
+      <div><b>${good}</b><span>bons lances</span></div>
+      <div class="inaccuracy"><b>${count("inaccuracy")}</b><span>imprecisões</span></div>
+      <div class="mistake"><b>${count("mistake")}</b><span>erros</span></div>
+      <div class="blunder"><b>${count("blunder")}</b><span>erros graves</span></div>
+    </div>
+    ${errors.length ? `<ol class="error-list">${errors.map((r, i) => `
+      <li><button data-err="${i}" class="${r.classification}">
+        <span class="err-move">${r.number}. ${escapeHtml(r.move_san)}${escapeHtml(r.symbol)}</span>
+        <span class="err-text">${escapeHtml(r.facts[0]?.text || r.summary)}</span>
+      </button></li>`).join("")}</ol>`
+      : `<p>Nenhum erro nesta partida. Excelente!</p>`}
+    ${patterns.length && games > 1 ? `<p class="small">Nas tuas últimas ${Math.min(games, 10)} partidas, o que mais se repete: ${patterns.map(([k, n]) => `${escapeHtml(k)} (${n})`).join(", ")}.</p>` : ""}
+    ${state.coachAvailable ? `<button id="btn-lesson" ${gr.loading ? "disabled" : ""}>${gr.loading ? "🤖 A preparar a lição…" : "🤖 Lição da partida com IA"}</button>` : ""}
+    ${gr.lesson ? `<p class="ai-text lesson">${escapeHtml(gr.lesson)}</p>` : ""}`;
+  $("game-review").querySelectorAll("[data-err]").forEach((btn) => btn.addEventListener("click", () => {
+    const r = errors[Number(btn.dataset.err)];
+    state.lastReview = { review: r, fen: r.fen, uci: r.uci, paused: false, historic: true, number: r.number };
+    startPreview(r.fen, [r.uci, ...(r.reply_pv || [])], `Lance ${r.number}: ${r.move_san} e a resposta do adversário`);
+    renderReview();
+    $("panel-coach").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }));
+  $("btn-lesson")?.addEventListener("click", gameLesson);
+}
+
+async function gameLesson() {
+  const gr = state.gameReview;
+  if (!gr || gr.loading) return;
+  gr.loading = true;
+  renderGameReview();
+  const body = {
+    result: state.result || "partida em curso",
+    level: LEVELS[state.level].name,
+    color: state.human,
+    moves: state.reviews.filter(Boolean).length,
+    errors: gameErrors().map((r) => ({ number: r.number, move_san: r.move_san, label: r.label, win_before: r.win_before, win_after: r.win_after, best_move_san: r.best_move_san, facts: r.facts })),
+    patterns: recurringPatterns(),
+  };
+  try {
+    gr.lesson = await askCoach("lesson", body, (text) => {
+      gr.lesson = text;
+      const el = $("game-review").querySelector(".lesson");
+      if (el) el.textContent = text; else renderGameReview();
+    });
+  } catch (err) {
+    gr.lesson = `Não consegui obter a lição: ${err.message}`;
+  }
+  gr.loading = false;
+  renderGameReview();
 }
 
 async function newGame() {
@@ -677,7 +831,7 @@ async function newGame() {
   state.human = choice === "random" ? (Math.random() < 0.5 ? "w" : "b") : choice;
   state.level = Number($("opt-level").value);
   state.game = new Chess();
-  Object.assign(state, { reviews: [], lastReview: null, preview: null, whatIf: false, live: null, insights: null, hoverArrows: null });
+  Object.assign(state, { reviews: [], lastReview: null, preview: null, whatIf: false, live: null, insights: null, hoverArrows: null, gameReview: null, result: null });
   $("result").hidden = true;
   $("confirm").hidden = true;
   board.setOrientation(state.human);
@@ -687,15 +841,34 @@ async function newGame() {
 
 // ---------------------------------------------------------------- startup
 
-// The coach API only exists when deployed with the Worker and a key.
+// Inside claude.ai the page can ask Claude on the viewer's plan; otherwise the
+// coach API only exists when deployed on Cloudflare with the Worker and a key.
 async function checkCoach() {
+  const sample = await window.claude?.use?.("sample").catch(() => null);
+  if (typeof sample === "function") {
+    state.coach = { via: "claude", sample };
+    state.coachAvailable = true;
+    state.coachNeedsCode = false;
+    return;
+  }
+  if (window.claude) return; // artifact without Claude access: no Worker either
   try {
     const status = await api("api/coach/status");
+    state.coach = status.available ? { via: "worker" } : null;
     state.coachAvailable = status.available;
     state.coachNeedsCode = status.needs_code;
   } catch {
     state.coachAvailable = false;
   }
+}
+
+function applyCoachState() {
+  $("opt-ai").disabled = !state.coachAvailable;
+  if (!state.coachAvailable) $("opt-ai").checked = false;
+  $("ai-code-row").hidden = !(state.coachAvailable && state.coachNeedsCode);
+  setStatus(`Stockfish 18 pronto · ${state.coachAvailable ? "Treinador IA ativo" : "Treinador IA desligado"}`);
+  renderReview();
+  renderGameReview();
 }
 
 async function main() {
@@ -710,20 +883,22 @@ async function main() {
   });
   board.setPosition(positionOf(state.game), { animate: false });
 
-  if ("serviceWorker" in navigator && location.protocol === "https:") {
+  if (!window.claude && "serviceWorker" in navigator && location.protocol === "https:") {
     navigator.serviceWorker.register("sw.js").catch((err) => console.warn("Service worker", err));
   }
   setStatus("A carregar o motor Stockfish…");
-  await checkCoach();
+  $("opt-ai").disabled = true;
+  const coachReady = checkCoach();
   analysis = new Engine(ENGINE_URL);
   bot = new Engine(ENGINE_URL);
   await Promise.all([analysis.init({ Hash: 32 }), bot.init({ Hash: 16 })]);
-  setStatus(`Stockfish 18 pronto · ${state.coachAvailable ? "Treinador IA ativo" : "Treinador IA desligado"}`);
-  if (!state.coachAvailable) {
-    $("opt-ai").checked = false;
-    $("opt-ai").disabled = true;
-  }
-  $("ai-code-row").hidden = !(state.coachAvailable && state.coachNeedsCode);
+  setStatus("Stockfish 18 pronto · a ligar o treinador IA…");
+  coachReady.then(applyCoachState);
+  $("btn-review").addEventListener("click", () => {
+    state.gameReview = state.gameReview?.open ? { ...state.gameReview, open: false } : { open: true, lesson: state.gameReview?.lesson || null, loading: false };
+    renderGameReview();
+    if (state.gameReview.open) $("panel-game").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  });
 
   $("btn-new").addEventListener("click", newGame);
   $("btn-undo").addEventListener("click", takeBack);

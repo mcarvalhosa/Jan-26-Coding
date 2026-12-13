@@ -4,6 +4,21 @@ Uma app para aprender a pensar dois ou três lances à frente: jogas contra um b
 treinador avisa-te antes dos erros graves, explica cada lance e mostra-te simulações do
 que aconteceria. Instala-se no iPhone como uma app (PWA) e funciona offline.
 
+## Usar dentro do claude.ai (sem chave de API, sem custos)
+
+A forma mais simples de usar o treinador é como Artifact do claude.ai. A
+explicação com IA usa o teu próprio plano Claude (a capability `sample`), por
+isso não precisas de chave da API nem de Cloudflare. Na primeira explicação o
+claude.ai pede-te autorização.
+
+```bash
+npm install
+npm run build:artifact   # gera artifact/ (página + motor Stockfish)
+```
+
+A pasta `artifact/` é publicada com a ferramenta Artifact do Claude Code
+(index.html mais os ficheiros css/, js/ e engine/ ao lado).
+
 ## Como funciona
 
 A regra principal: **a verdade vem do motor, a explicação vem depois.**
