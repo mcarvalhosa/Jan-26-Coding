@@ -348,6 +348,7 @@ function renderAll() {
   $("btn-whatif").disabled = state.phase !== "human" && !state.whatIf;
   $("btn-undo").disabled = !state.game.history().some((_, i) => (i % 2 === 0) === (state.human === "w"));
   $("tag-top").textContent = `Bot · ${LEVELS[state.level].name}`;
+  $("header-level").textContent = `Bot · ${LEVELS[state.level].name}`;
   $("tag-bottom").classList.toggle("whatif", state.whatIf);
   $("tag-bottom").textContent = state.whatIf ? "Tu · modo simulação (os lances não contam)" : "Tu";
 }
@@ -539,6 +540,7 @@ async function onBoardMove(from, to) {
 
 async function handleHumanMove(uci) {
   const token = state.token;
+  state.hoverArrows = null; // a tapped review arrow belongs to the previous move
   const fen = state.game.fen();
   state.phase = "reviewing";
   state.lastReview = null;
@@ -608,6 +610,7 @@ async function simulateWhatIf(uci) {
 
 async function botTurn() {
   state.phase = "bot";
+  state.hoverArrows = null;
   state.live = null;
   renderAll();
   const token = state.token;
@@ -940,6 +943,7 @@ async function main() {
     document.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.tab === tab)));
     $("view-play").hidden = tab !== "play";
     $("view-train").hidden = tab !== "train";
+    $("header-level").hidden = tab !== "play";
     if (tab === "train") { analysis.stop(); training.show(); }
     else if (state.phase === "human" && !state.preview) startLiveAnalysis();
     try { localStorage.setItem("chess-coach-tab", tab); } catch { /* storage unavailable */ }

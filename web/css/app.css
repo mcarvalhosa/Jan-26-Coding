@@ -436,3 +436,15 @@ button { touch-action: manipulation; }
   .train-home { padding: 8px; gap: 8px; }
   #view-train .panel h2 { margin-bottom: 2px; }
 }
+
+/* ---- phone: as little chrome above the board as possible ---- */
+.header-level { display: none; }
+@media (max-width: 600px) {
+  /* The Claude app can reserve a tall safe area for its floating buttons.
+     Pull the header up into it, but never above ~80px from the top, so the
+     tabs stay clear of the status bar and those buttons. Where the safe area
+     is small (Safari) this is 0 and nothing moves. */
+  .topbar { margin-top: min(0px, calc(80px - env(safe-area-inset-top, 0px))); }
+  .header-level { display: block; margin-left: auto; font-size: 12px; font-weight: 600; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  #view-play #tag-top { display: none; }
+}
