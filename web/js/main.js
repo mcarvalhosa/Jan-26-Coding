@@ -51,6 +51,8 @@ const state = {
 };
 
 let board, analysis, bot, botLevelApplied = null;
+let touchUsed = false; // set on the first touch: phones have no hover
+addEventListener("touchstart", () => { touchUsed = true; }, { once: true, passive: true });
 window.chessCoach = state; // handy for debugging in the browser console
 
 // ---------------------------------------------------------------- helpers
@@ -308,8 +310,19 @@ function renderReview() {
 
   box.querySelectorAll("[data-fact]").forEach((li) => {
     const fact = review.facts[Number(li.dataset.fact)];
-    li.addEventListener("mouseenter", () => { state.hoverArrows = fact; renderMarks(); });
-    li.addEventListener("mouseleave", () => { state.hoverArrows = null; renderMarks(); });
+    if (!fact.arrows?.length && !fact.squares?.length) return;
+    li.classList.add("has-arrows");
+    li.classList.toggle("active", state.hoverArrows === fact);
+    // Mouse: show while hovering. Touch has no hover, so a tap toggles the
+    // arrows and brings the board into view.
+    li.addEventListener("mouseenter", (e) => { if (e.pointerType !== "touch" && !touchUsed) { state.hoverArrows = fact; renderMarks(); } });
+    li.addEventListener("mouseleave", () => { if (!touchUsed) { state.hoverArrows = null; renderMarks(); } });
+    li.addEventListener("click", () => {
+      state.hoverArrows = state.hoverArrows === fact && touchUsed ? null : fact;
+      box.querySelectorAll("[data-fact]").forEach((el) => el.classList.toggle("active", el === li && state.hoverArrows === fact));
+      renderMarks();
+      if (touchUsed) $("board").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
   });
   box.querySelectorAll("[data-act]").forEach((btn) => btn.addEventListener("click", () => {
     const act = btn.dataset.act;
@@ -334,6 +347,7 @@ function renderAll() {
   $("btn-whatif").disabled = state.phase !== "human" && !state.whatIf;
   $("btn-undo").disabled = !state.game.history().some((_, i) => (i % 2 === 0) === (state.human === "w"));
   $("tag-top").textContent = `Bot · ${LEVELS[state.level].name}`;
+  $("tag-bottom").classList.toggle("whatif", state.whatIf);
   $("tag-bottom").textContent = state.whatIf ? "Tu · modo simulação (os lances não contam)" : "Tu";
 }
 

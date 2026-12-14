@@ -395,3 +395,17 @@ button { touch-action: manipulation; }
   #confirm:not([hidden]) { margin-top: 0; }
   #confirm:not([hidden]) ~ .hints, #confirm:not([hidden]) ~ .review { display: none; }
 }
+
+/* Facts that can be shown on the board: tap (phone) or hover (mouse). */
+.facts li.has-arrows { cursor: pointer; }
+.facts li.has-arrows::after { content: " 👁"; font-size: 12px; opacity: 0.7; }
+.facts li.active { color: var(--info); font-weight: 600; }
+
+@media (max-width: 600px) {
+  /* claude.ai already shows the title above the page: keep one slim row. */
+  .topbar { padding: 2px 12px; min-height: 0; border-bottom: 0; }
+  .topbar h1 { display: none; }
+  .layout { padding-top: 2px; }
+  .player-tag { font-size: 12px; line-height: 1.4; }
+  #tag-bottom:not(.whatif) { display: none; }
+}
