@@ -88,3 +88,25 @@ export function buildPrompt(payload) {
 export function buildLessonPrompt(payload) {
   return `${LESSON_TASK}\n\nDados da partida:\n${JSON.stringify(payload, null, 2)}`;
 }
+
+const PUZZLE_TASK = `Isto é um puzzle tático já resolvido (a solução vem de uma base de dados \
+verificada). Explica a ideia ao jogador em 2 a 3 frases curtas: qual era o padrão tático, \
+porque é que o primeiro lance funciona e que sinal na posição devia ter feito o jogador \
+procurar este padrão. Usa apenas a linha dada, sem inventar lances. Texto simples, sem títulos.`;
+
+export function sanitizePuzzle(body) {
+  const fen = str(body?.fen, 100);
+  const line = strList(body?.line, 12, 12);
+  if (!fen || !line.length) return null;
+  return {
+    posicao_fen: fen,
+    jogador_com_as: body.color === "b" ? "pretas" : "brancas",
+    lance_do_adversario_antes: line[0],
+    solucao_do_jogador: line.slice(1),
+    temas: strList(body?.themes, 6, 40),
+  };
+}
+
+export function buildPuzzlePrompt(payload) {
+  return `${PUZZLE_TASK}\n\nDados do puzzle:\n${JSON.stringify(payload, null, 2)}`;
+}

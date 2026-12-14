@@ -7,7 +7,7 @@
 // endpoint cannot be used as a general-purpose proxy to the API.
 
 import Anthropic from "@anthropic-ai/sdk";
-import { SYSTEM_PROMPT, buildLessonPrompt, buildPrompt, sanitize, sanitizeGame } from "../web/js/coach/prompt.js";
+import { SYSTEM_PROMPT, buildLessonPrompt, buildPrompt, buildPuzzlePrompt, sanitize, sanitizeGame, sanitizePuzzle } from "../web/js/coach/prompt.js";
 
 export { SYSTEM_PROMPT, sanitize, sanitizeGame };
 
@@ -50,15 +50,15 @@ export async function explain(request, env, makeClient = (key) => new Anthropic(
 
   let body;
   try { body = await request.json(); } catch { return json({ error: "JSON inválido." }, 400); }
-  const lesson = body?.kind === "lesson";
-  const payload = lesson ? sanitizeGame(body) : sanitize(body);
+  const [sanitizeFor, promptFor] = { lesson: [sanitizeGame, buildLessonPrompt], puzzle: [sanitizePuzzle, buildPuzzlePrompt] }[body?.kind] || [sanitize, buildPrompt];
+  const payload = sanitizeFor(body);
   if (!payload) return json({ error: "Pedido inválido." }, 400);
 
   const client = makeClient(env.ANTHROPIC_API_KEY);
   let response;
   try {
     response = await client.beta.messages.create(
-      buildRequest(payload, env, lesson ? buildLessonPrompt(payload) : buildPrompt(payload)));
+      buildRequest(payload, env, promptFor(payload)));
   } catch (error) {
     if (error instanceof Anthropic.AuthenticationError) return json({ error: "Chave da API inválida." }, 502);
     if (error instanceof Anthropic.RateLimitError) return json({ error: "Demasiados pedidos, tenta daqui a pouco." }, 429);

@@ -24,6 +24,7 @@ const body = html.slice(html.indexOf("<body>") + 6, html.indexOf("</body>")).tri
 const search = "Um treinador de xadrez onde jogas contra o Stockfish e recebes avisos antes de pendurar peças, " +
   "pistas, simulações de lances e uma revisão dos teus erros no fim de cada partida. " +
   "Tabuleiro com barra de avaliação, linhas do motor e explicações do treinador em português. " +
+  "Tem também um separador de treino com puzzles por tema, aberturas e finais, e um plano recomendado. " +
   "Parecido com a análise do Lichess ou do Chess.com, mas a ensinar enquanto jogas.";
 writeFileSync(join(out, "index.html"), `<title>Treinador de Xadrez</title>
 <meta name="claude:search" content="${search}">

@@ -21,9 +21,13 @@
       <h1>♞ Treinador de Xadrez</h1>
       <span id="status" class="status">A carregar…</span>
     </div>
+    <nav class="tabs" aria-label="Modo">
+      <button data-tab="play" aria-pressed="true">♟ Jogar</button>
+      <button data-tab="train" aria-pressed="false">🎯 Treino</button>
+    </nav>
   </header>
 
-  <main class="layout">
+  <main class="layout" id="view-play">
     <section class="board-area">
       <div class="player-tag" id="tag-top">Bot</div>
       <div class="board-row">
@@ -108,6 +112,52 @@
         <label class="code-row" id="ai-code-row" hidden>Código do treinador IA
           <input type="password" id="opt-ai-code" autocomplete="off" placeholder="o código que definiste na Cloudflare">
         </label>
+      </div>
+    </section>
+  </main>
+
+  <main id="view-train" hidden>
+    <section id="train-home" class="train-home">
+      <div class="panel plan">
+        <h2>Plano recomendado</h2>
+        <p id="train-headline"></p>
+        <ol id="train-plan" class="plan-list"></ol>
+      </div>
+      <div class="panel">
+        <h2>Táticas por tema</h2>
+        <p id="train-puzzle-stats" class="small muted"></p>
+        <div id="train-themes" class="chips"></div>
+        <p class="small muted">Puzzles reais da base de dados pública do Lichess.</p>
+      </div>
+      <div class="panel">
+        <h2>Aberturas</h2>
+        <h3>Com as brancas</h3>
+        <div id="train-openings-w" class="chips"></div>
+        <h3>Com as pretas</h3>
+        <div id="train-openings-b" class="chips"></div>
+      </div>
+      <div class="panel">
+        <h2>Finais essenciais</h2>
+        <div id="train-endgames" class="chips"></div>
+        <p class="small muted">Jogas contra o Stockfish no máximo. Cada final tem um objetivo: ganhar ou segurar o empate.</p>
+      </div>
+    </section>
+
+    <section id="train-session" class="layout" hidden>
+      <div class="board-area">
+        <div class="board-wrap">
+          <div id="train-board"></div>
+          <div id="train-thinking" class="thinking" hidden>a pensar…</div>
+        </div>
+      </div>
+      <div class="side">
+        <div class="panel" id="train-panel">
+          <h2 id="train-title"></h2>
+          <p id="train-subtitle" class="small muted"></p>
+          <div id="train-feedback" class="train-feedback"></div>
+          <div id="train-actions" class="review-actions"></div>
+          <p id="train-ai" class="ai-text" hidden></p>
+        </div>
       </div>
     </section>
   </main>

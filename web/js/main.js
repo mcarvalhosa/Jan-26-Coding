@@ -3,7 +3,8 @@ import { Board } from "./board.js";
 import { Engine, formatScore, negate, winPercent } from "./engine.js";
 import { positionInsights } from "./coach/tactics.js";
 import { reviewMove as explainMove } from "./coach/review.js";
-import { SYSTEM_PROMPT, buildLessonPrompt, buildPrompt, sanitize, sanitizeGame } from "./coach/prompt.js";
+import { SYSTEM_PROMPT, buildLessonPrompt, buildPrompt, buildPuzzlePrompt, sanitize, sanitizeGame, sanitizePuzzle } from "./coach/prompt.js";
+import { initTraining } from "./train.js";
 
 const ENGINE_URL = "engine/stockfish-18-lite-single.js";
 
@@ -684,8 +685,10 @@ function storeExplanation(key, text) {
 // plan (no API key, no bill); on Cloudflare it goes through the Worker.
 async function askCoach(kind, body, onText) {
   if (state.coach?.via === "claude") {
-    const payload = kind === "lesson" ? sanitizeGame(body) : sanitize(body);
-    const task = kind === "lesson" ? buildLessonPrompt(payload) : buildPrompt(payload);
+    const build = { lesson: [sanitizeGame, buildLessonPrompt], puzzle: [sanitizePuzzle, buildPuzzlePrompt] }[kind] || [sanitize, buildPrompt];
+    const payload = build[0](body);
+    if (!payload) throw new Error("pedido inválido.");
+    const task = build[1](payload);
     try {
       const { text } = await state.coach.sample(`${SYSTEM_PROMPT}\n\n${task}`, {
         onText: ({ text }) => onText?.(text),
@@ -746,6 +749,13 @@ function gameErrors() {
   return state.reviews.filter((r) => r && ERRORS.includes(r.classification));
 }
 
+// Opening: the first 10 moves. Endgame: at most 6 pieces besides kings and pawns.
+function phaseOf(review) {
+  if (review.number <= 10) return "opening";
+  const pieces = (review.fen.split(" ")[0].match(/[nbrqNBRQ]/g) || []).length;
+  return pieces <= 6 ? "endgame" : "middlegame";
+}
+
 function saveGameToHistory(result) {
   const reviews = state.reviews.filter(Boolean);
   if (!reviews.length) return;
@@ -757,6 +767,7 @@ function saveGameToHistory(result) {
     moves: reviews.length,
     counts: Object.fromEntries(["blunder", "mistake", "inaccuracy"].map((c) => [c, reviews.filter((r) => r.classification === c).length])),
     kinds: gameErrors().flatMap((r) => r.facts.map((f) => f.kind)),
+    errors: gameErrors().map((r) => ({ cls: r.classification, kinds: r.facts.map((f) => f.kind), phase: phaseOf(r) })),
   };
   try {
     const history = [...loadHistory(), entry].slice(-30);
@@ -807,6 +818,7 @@ function renderGameReview() {
       </button></li>`).join("")}</ol>`
       : `<p>Nenhum erro nesta partida. Excelente!</p>`}
     ${patterns.length && games > 1 ? `<p class="small">Nas tuas últimas ${Math.min(games, 10)} partidas, o que mais se repete: ${patterns.map(([k, n]) => `${escapeHtml(k)} (${n})`).join(", ")}.</p>` : ""}
+    <button id="btn-train-errors">🎯 Treinar os meus erros</button>
     ${state.coachAvailable ? `<button id="btn-lesson" ${gr.loading ? "disabled" : ""}>${gr.loading ? "🤖 A preparar a lição…" : "🤖 Lição da partida com IA"}</button>` : ""}
     ${gr.lesson ? `<p class="ai-text lesson">${escapeHtml(gr.lesson)}</p>` : ""}`;
   $("game-review").querySelectorAll("[data-err]").forEach((btn) => btn.addEventListener("click", () => {
@@ -846,6 +858,8 @@ async function gameLesson() {
 }
 
 async function newGame() {
+  // An unfinished game still teaches the trainer where you go wrong.
+  if (state.phase !== "over" && state.reviews.filter(Boolean).length >= 5) saveGameToHistory("Partida não terminada");
   state.token++;
   stopPreviewTimer();
   bot?.stop();
@@ -917,6 +931,21 @@ async function main() {
   await Promise.all([analysis.init({ Hash: 32 }), bot.init({ Hash: 16 })]);
   setStatus("Stockfish 18 pronto · a ligar o treinador IA…");
   coachReady.then(applyCoachState);
+  const training = initTraining({
+    engineUrl: ENGINE_URL,
+    askCoach,
+    coachAvailable: () => state.coachAvailable,
+  });
+  const showTab = (tab) => {
+    document.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.tab === tab)));
+    $("view-play").hidden = tab !== "play";
+    $("view-train").hidden = tab !== "train";
+    if (tab === "train") { analysis.stop(); training.show(); }
+    else if (state.phase === "human" && !state.preview) startLiveAnalysis();
+    try { localStorage.setItem("chess-coach-tab", tab); } catch { /* storage unavailable */ }
+  };
+  document.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+  document.addEventListener("click", (e) => { if (e.target.closest?.("#btn-train-errors")) showTab("train"); });
   $("btn-review").addEventListener("click", () => {
     state.gameReview = state.gameReview?.open ? { ...state.gameReview, open: false } : { open: true, lesson: state.gameReview?.lesson || null, loading: false };
     renderGameReview();

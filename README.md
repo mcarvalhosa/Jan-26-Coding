@@ -152,3 +152,15 @@ test/                    # testes (node --test)
   (`engine/COPYING.txt`) incluída.
 - chess.js: BSD-2-Clause.
 - Peças SVG: Colin M.L. Burnett (cburnett), GPLv2+ / BSD / GFDL, via chessground.
+
+## Separador de treino
+
+- **Táticas por tema**: `web/data/puzzles.json`, cerca de 6700 puzzles selecionados da
+  [base de dados pública de puzzles do Lichess](https://database.lichess.org/#puzzles)
+  (CC0), com rating entre 600 e 2000. Para regenerar: `scripts/select-puzzles.py`
+  (precisa de `pip install zstandard` e do ficheiro `lichess_db_puzzle.csv.zst`).
+- **Aberturas**: `web/data/openings.json`, gerado por `node scripts/build-openings.mjs`
+  a partir de [lichess-org/chess-openings](https://github.com/lichess-org/chess-openings) (CC0).
+- **Finais**: posições clássicas em `web/js/train.js`, verificadas com o Stockfish.
+- **Plano recomendado**: cruza os tipos e fases dos erros das últimas 10 partidas com os
+  resultados dos puzzles. Os dados ficam no `localStorage` do browser.
