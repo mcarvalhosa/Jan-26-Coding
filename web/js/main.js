@@ -4,7 +4,7 @@ import { Engine, formatScore, negate, winPercent } from "./engine.js";
 import { positionInsights } from "./coach/tactics.js";
 import { reviewMove as explainMove } from "./coach/review.js";
 import { SYSTEM_PROMPT, buildLessonPrompt, buildPrompt, buildPuzzlePrompt, sanitize, sanitizeGame, sanitizePuzzle } from "./coach/prompt.js";
-import { initTraining } from "./train.js";
+import { addMistake, initTraining } from "./train.js";
 
 const ENGINE_URL = "engine/stockfish-18-lite-single.js";
 
@@ -152,7 +152,10 @@ function renderBoard() {
 function renderMarks() {
   const arrows = [];
   const highlights = [];
-  if (state.preview) {
+  if (state.preview?.replay) {
+    arrows.push(...(state.preview.frames[state.preview.index].arrows || []));
+    if (state.hoverArrows) arrows.push(...state.hoverArrows.arrows.map(([from, to]) => ({ from, to, color: "info" })));
+  } else if (state.preview) {
     const next = state.preview.frames[state.preview.index + 1];
     if (next) arrows.push({ from: next.lastMove[0], to: next.lastMove[1], color: "line" });
   } else if (state.hoverArrows) {
@@ -378,11 +381,18 @@ function renderPreviewBar() {
   const p = state.preview;
   bar.hidden = !p;
   if (!p) return;
-  $("preview-title").textContent = p.title;
+  $("preview-title").textContent = p.replay ? (p.frames[p.index].title || p.title) : p.title;
   const labels = numbered(p.fen, p.sans);
   $("preview-moves").innerHTML = labels
-    .map((label, i) => `<span data-jump="${i + 1}" class="${i + 1 === p.index ? "current" : ""}">${escapeHtml(label)}</span>`)
+    .map((label, i) => {
+      const cls = p.frames[i + 1]?.cls;
+      return `<span data-jump="${i + 1}" class="${i + 1 === p.index ? "current" : ""} ${cls && ERRORS.includes(cls) ? `mv ${cls}` : ""}">${escapeHtml(label)}</span>`;
+    })
     .join(" ");
+  document.querySelectorAll("[data-preview=preverr], [data-preview=nexterr]").forEach((b) => { b.hidden = !p.replay; });
+  if (p.replay) replayFrameChanged();
+  const cur = $("preview-moves").querySelector(".current");
+  if (cur) { const box = $("preview-moves"); box.scrollTop += cur.getBoundingClientRect().top - box.getBoundingClientRect().top - 24; }
   $("preview-moves").querySelectorAll("[data-jump]").forEach((el) => el.addEventListener("click", () => {
     stopPreviewTimer();
     p.index = Number(el.dataset.jump);
@@ -390,6 +400,55 @@ function renderPreviewBar() {
     renderPreviewBar();
   }));
   $("preview-play").textContent = p.timer ? "⏸" : "▶";
+}
+
+// Replay the whole game move by move. Each of your moves shows what you
+// played (red if it was an error) and the engine's move (green), and the
+// coach panel shows that move's review.
+function startReplay(atPly = 0) {
+  stopPreviewTimer();
+  const history = state.game.history({ verbose: true });
+  if (!history.length) return;
+  const chess = new Chess();
+  const startFen = chess.fen();
+  const frames = [{ position: positionOf(chess), lastMove: null, check: null, title: "Início da partida" }];
+  const sans = [];
+  history.forEach((move, ply) => {
+    chess.move(move.san);
+    sans.push(sanPt(move.san));
+    const review = state.reviews[ply];
+    const moveNo = `${Math.floor(ply / 2) + 1}${ply % 2 ? "…" : "."}`;
+    const frame = { position: positionOf(chess), lastMove: [move.from, move.to], check: checkSquare(chess), ply, review };
+    if (review) {
+      const bad = ERRORS.includes(review.classification);
+      frame.cls = review.classification;
+      frame.arrows = [{ from: move.from, to: move.to, color: bad ? "bad" : "good" }];
+      const best = review.best_pv?.[0];
+      if (best && best !== move.from + move.to + (move.promotion || "")) frame.arrows.push({ from: best.slice(0, 2), to: best.slice(2, 4), color: "best" });
+      frame.title = `${moveNo} ${review.move_san}${review.symbol} · ${review.label} · vitória ${Math.round(review.win_before)}% → ${Math.round(review.win_after)}%${best && bad ? ` · melhor: ${review.best_move_san}` : ""}`;
+    } else {
+      frame.title = `${moveNo} ${sanPt(move.san)} (bot)`;
+    }
+    frames.push(frame);
+  });
+  state.preview = { fen: startFen, frames, sans, title: "Revisão da partida", index: Math.min(atPly + 1, frames.length - 1), timer: null, replay: true };
+  state.hoverArrows = null;
+  analysis.stop();
+  renderAll();
+  $("board").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function replayFrameChanged() {
+  const p = state.preview;
+  const frame = p.frames[p.index];
+  const review = frame.review || p.frames[p.index - 1]?.review;
+  const ctx = review ? { review, fen: review.fen, uci: review.uci, paused: false, historic: true, number: review.number } : null;
+  if (state.lastReview?.review !== review) {
+    state.hoverArrows = null;
+    state.lastReview = ctx;
+    renderReview();
+  }
+  renderGameChart();
 }
 
 function playPreview() {
@@ -412,6 +471,7 @@ function stopPreviewTimer() {
 
 function exitPreview() {
   stopPreviewTimer();
+  if (state.preview?.replay) { state.lastReview = null; state.hoverArrows = null; }
   state.preview = null;
   renderAll();
   if (state.phase === "human") startLiveAnalysis();
@@ -426,6 +486,11 @@ function previewControl(action) {
   if (action === "start") p.index = 0;
   if (action === "prev") p.index = Math.max(0, p.index - 1);
   if (action === "next") p.index = Math.min(p.frames.length - 1, p.index + 1);
+  if (action === "preverr" || action === "nexterr") {
+    const errs = p.frames.map((f, i) => (ERRORS.includes(f.cls) ? i : -1)).filter((i) => i >= 0);
+    const target = action === "nexterr" ? errs.find((i) => i > p.index) : errs.reverse().find((i) => i < p.index);
+    if (target !== undefined) p.index = target;
+  }
   renderBoard();
   renderPreviewBar();
 }
@@ -576,7 +641,11 @@ async function handleHumanMove(uci) {
   const ply = state.game.history().length;
   state.game.move(uciObj(uci));
   state.reviews[ply] = review;
-  if (review) Object.assign(review, { fen, uci, number: Math.floor(ply / 2) + 1 });
+  if (review) Object.assign(review, { fen, uci, ply, number: Math.floor(ply / 2) + 1 });
+  if (review && SERIOUS.includes(review.classification) && review.best_pv?.[0]) {
+    addMistake({ fen, best: review.best_pv[0], bestSan: review.best_move_san, played: uci, playedSan: review.move_san,
+      text: review.facts.find((f) => f.kind !== "better_move")?.text || "", cls: review.classification });
+  }
   const pause = review && opt("opt-pause") && SERIOUS.includes(review.classification) && !state.game.isGameOver();
   state.lastReview = review ? { review, fen, uci, paused: pause } : null;
   if (review && ERRORS.includes(review.classification)) revealCoach();
@@ -795,6 +864,41 @@ function recurringPatterns() {
   return counts;
 }
 
+// Your winning chances after each of your moves; errors are the coloured
+// dots. Tap a dot to replay that move.
+function renderGameChart() {
+  const el = $("game-chart");
+  if (!el) return;
+  const points = state.reviews.map((r, ply) => (r ? { ply, r } : null)).filter(Boolean);
+  if (!points.length) { el.innerHTML = ""; return; }
+  const total = Math.max(state.game.history().length, 2);
+  const W = el.clientWidth || 320, H = 120, padL = 30, padR = 8, padT = 8, padB = 18;
+  const x = (ply) => padL + (W - padL - padR) * (ply + 1) / total;
+  const y = (pct) => padT + (H - padT - padB) * (1 - pct / 100);
+  const first = points[0].r;
+  const path = [`M${x(-1).toFixed(1)},${y(first.win_before).toFixed(1)}`, ...points.map(({ ply, r }) => `L${x(ply).toFixed(1)},${y(r.win_after).toFixed(1)}`)].join(" ");
+  const current = state.preview?.replay ? state.preview.frames[state.preview.index]?.ply : null;
+  const colors = { blunder: "var(--blunder)", mistake: "var(--mistake)", inaccuracy: "var(--inaccuracy)" };
+  el.innerHTML = `<svg width="${W}" height="${H}" role="img">
+    <line x1="${padL}" x2="${W - padR}" y1="${y(50)}" y2="${y(50)}" class="chart-mid"/>
+    <text x="${padL - 4}" y="${y(100) + 4}" class="chart-label" text-anchor="end">100%</text>
+    <text x="${padL - 4}" y="${y(50) + 4}" class="chart-label" text-anchor="end">50%</text>
+    <text x="${padL - 4}" y="${y(0) + 4}" class="chart-label" text-anchor="end">0%</text>
+    <text x="${W - padR}" y="${H - 4}" class="chart-label" text-anchor="end">lance ${Math.ceil(total / 2)}</text>
+    ${current !== null && current !== undefined ? `<line x1="${x(current)}" x2="${x(current)}" y1="${padT}" y2="${H - padB}" class="chart-now"/>` : ""}
+    <path d="${path}" class="chart-line"/>
+    ${points.map(({ ply, r }) => {
+      const err = colors[r.classification];
+      return `<circle data-ply="${ply}" cx="${x(ply).toFixed(1)}" cy="${y(r.win_after).toFixed(1)}" r="${err ? 6 : 3.5}" fill="${err || "var(--muted)"}" class="chart-dot"/>`;
+    }).join("")}
+  </svg>`;
+  el.querySelectorAll("[data-ply]").forEach((dot) => dot.addEventListener("click", () => {
+    const ply = Number(dot.dataset.ply);
+    if (state.preview?.replay) { stopPreviewTimer(); state.preview.index = ply + 1; renderBoard(); renderPreviewBar(); }
+    else startReplay(ply);
+  }));
+}
+
 function renderGameReview() {
   const panel = $("panel-game");
   const gr = state.gameReview;
@@ -814,6 +918,8 @@ function renderGameReview() {
       <div class="mistake"><b>${count("mistake")}</b><span>erros</span></div>
       <div class="blunder"><b>${count("blunder")}</b><span>erros graves</span></div>
     </div>
+    <div id="game-chart" class="game-chart" aria-label="Probabilidade de vitória ao longo da partida"></div>
+    <button id="btn-replay" class="primary">▶ Rever lance a lance${errors.length ? " (começa no 1.º erro)" : ""}</button>
     ${errors.length ? `<ol class="error-list">${errors.map((r, i) => `
       <li><button data-err="${i}" class="${r.classification}">
         <span class="err-move">${r.number}. ${escapeHtml(r.move_san)}${escapeHtml(r.symbol)}</span>
@@ -823,14 +929,12 @@ function renderGameReview() {
     ${patterns.length && games > 1 ? `<p class="small">Nas tuas últimas ${Math.min(games, 10)} partidas, o que mais se repete: ${patterns.map(([k, n]) => `${escapeHtml(k)} (${n})`).join(", ")}.</p>` : ""}
     <button id="btn-train-errors">🎯 Treinar os meus erros</button>
     ${state.coachAvailable ? `<button id="btn-lesson" ${gr.loading ? "disabled" : ""}>${gr.loading ? "🤖 A preparar a lição…" : "🤖 Lição da partida com IA"}</button>` : ""}
-    ${gr.lesson ? `<p class="ai-text lesson">${escapeHtml(gr.lesson)}</p>` : ""}`;
+    ${gr.lesson ? `<p class="ai-text lesson">${escapeHtml(gr.lesson)}</p>${!gr.loading && errors.length ? `<button data-err="0">▶ Ver os erros no tabuleiro</button>` : ""}` : ""}`;
   $("game-review").querySelectorAll("[data-err]").forEach((btn) => btn.addEventListener("click", () => {
-    const r = errors[Number(btn.dataset.err)];
-    state.lastReview = { review: r, fen: r.fen, uci: r.uci, paused: false, historic: true, number: r.number };
-    startPreview(r.fen, [r.uci, ...(r.reply_pv || [])], `Lance ${r.number}: ${r.move_san} e a resposta do adversário`);
-    renderReview();
-    $("panel-coach").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    startReplay(errors[Number(btn.dataset.err)].ply);
   }));
+  $("btn-replay")?.addEventListener("click", () => startReplay(errors[0]?.ply ?? 0));
+  renderGameChart();
   $("btn-lesson")?.addEventListener("click", gameLesson);
 }
 
@@ -939,6 +1043,14 @@ async function main() {
     askCoach,
     coachAvailable: () => state.coachAvailable,
   });
+  // In the Claude phone app the page can start with a tall empty band above
+  // it (room kept for the app's floating buttons). Scroll past it so the tabs
+  // sit just under those buttons; elsewhere this does nothing.
+  const tuckHeader = () => {
+    if (!window.matchMedia("(max-width: 600px)").matches) return;
+    const top = document.querySelector(".topbar").getBoundingClientRect().top;
+    if (top > 90) window.scrollBy({ top: top - 80 });
+  };
   const showTab = (tab) => {
     document.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.tab === tab)));
     $("view-play").hidden = tab !== "play";
@@ -947,7 +1059,9 @@ async function main() {
     if (tab === "train") { analysis.stop(); training.show(); }
     else if (state.phase === "human" && !state.preview) startLiveAnalysis();
     try { localStorage.setItem("chess-coach-tab", tab); } catch { /* storage unavailable */ }
+    requestAnimationFrame(tuckHeader);
   };
+  setTimeout(tuckHeader, 300);
   document.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
   document.addEventListener("click", (e) => { if (e.target.closest?.("#btn-train-errors")) showTab("train"); });
   $("btn-review").addEventListener("click", () => {

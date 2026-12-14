@@ -51,6 +51,8 @@
           <button data-preview="prev" title="Anterior">◀</button>
           <button data-preview="play" id="preview-play" title="Reproduzir">▶</button>
           <button data-preview="next" title="Seguinte">▶|</button>
+          <button data-preview="preverr" title="Erro anterior" hidden>⟵ erro</button>
+          <button data-preview="nexterr" title="Erro seguinte" hidden>erro ⟶</button>
           <button data-preview="exit" class="primary">Voltar ao jogo</button>
         </div>
       </div>
@@ -121,8 +123,13 @@
     <section id="train-home" class="train-home">
       <div class="panel plan">
         <h2>Plano recomendado</h2>
+        <div id="train-daily" class="daily"></div>
         <p id="train-headline"></p>
         <ol id="train-plan" class="plan-list"></ol>
+      </div>
+      <div class="panel">
+        <h2>Evolução</h2>
+        <div id="train-evolution"></div>
       </div>
       <div class="panel">
         <h2>Táticas por tema</h2>

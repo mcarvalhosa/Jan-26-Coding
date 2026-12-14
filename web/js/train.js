@@ -4,7 +4,7 @@
 // the AI only explains a finished puzzle when asked.
 import { Chess } from "./vendor/chess.js";
 import { Board } from "./board.js";
-import { Engine } from "./engine.js";
+import { Engine, winPercent, negate } from "./engine.js";
 
 const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -58,10 +58,54 @@ function loadStore() {
   let data = {};
   try { data = JSON.parse(localStorage.getItem(STORE_KEY) || "{}"); } catch { /* storage unavailable */ }
   return {
-    puzzle: { rating: 1000, done: [], themes: {}, ...data.puzzle },
+    puzzle: { rating: 1000, done: [], themes: {}, review: {}, ratings: [], ...data.puzzle },
     openings: { ...data.openings },
     endgames: { ...data.endgames },
+    mistakes: { ...data.mistakes }, // id -> {due, step}
+    daily: { last: null, streak: 0, ...data.daily },
   };
+}
+
+// ------------------------------------------------------------ spaced repetition
+
+const DAY = 86400000;
+const STEPS = [1, 3, 7, 21]; // days until the next review after each success
+const today = (t = Date.now()) => { const d = new Date(t); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
+
+// Failed (or new) item: back tomorrow. Success on a scheduled item: wait
+// longer; after the last step it is learnt and leaves the schedule.
+export function schedule(map, id, ok, now = Date.now()) {
+  const entry = map[id];
+  if (!ok) { map[id] = { due: now + DAY, step: 0 }; return; }
+  if (!entry) return;
+  const step = entry.step + 1;
+  if (step >= STEPS.length) delete map[id];
+  else map[id] = { due: now + STEPS[step] * DAY, step };
+}
+const dueIds = (map, now = Date.now()) => Object.entries(map).filter(([, e]) => e.due <= now).sort((a, b) => a[1].due - b[1].due).map(([id]) => id);
+
+// ------------------------------------------------------------ your own mistakes
+
+const MISTAKES_KEY = "chess-coach-mistakes";
+export function loadMistakes() {
+  try { return JSON.parse(localStorage.getItem(MISTAKES_KEY) || "[]"); } catch { return []; }
+}
+// Called by the game when you make a mistake or a blunder: the position
+// before it becomes a puzzle whose answer is the engine's move. New ones are
+// due at once.
+let liveStore = null;
+export function addMistake(m) {
+  try {
+    const list = loadMistakes();
+    const id = `${m.fen}|${m.played}`;
+    if (list.some((x) => x.id === id)) return;
+    list.push({ ...m, id, date: Date.now() });
+    localStorage.setItem(MISTAKES_KEY, JSON.stringify(list.slice(-200)));
+    // Use the live store when training is running, so its next save keeps this entry.
+    const store = liveStore || loadStore();
+    store.mistakes[id] = { due: Date.now(), step: -1 };
+    saveStore(store);
+  } catch { /* storage unavailable */ }
 }
 function saveStore(store) {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch { /* storage unavailable */ }
@@ -139,6 +183,7 @@ export function recommend(store = loadStore(), history = loadHistory()) {
 
 export function initTraining({ engineUrl, askCoach, coachAvailable }) {
   const store = loadStore();
+  liveStore = store;
   let puzzles = null, openings = null, engine = null;
   let session = null; // current exercise
   let token = 0;
@@ -195,7 +240,7 @@ export function initTraining({ engineUrl, askCoach, coachAvailable }) {
     $("train-home").hidden = true;
     $("train-session").hidden = false;
     $("train-title").textContent = title;
-    $("train-subtitle").textContent = subtitle;
+    $("train-subtitle").textContent = queue ? `${queue.label} ${queue.index + 1}/${queue.items.length} · ${subtitle}` : subtitle;
     $("train-ai").hidden = true;
     $("train-ai").textContent = "";
     board.setOrientation(color);
@@ -203,6 +248,7 @@ export function initTraining({ engineUrl, askCoach, coachAvailable }) {
   }
   function backHome() {
     token++;
+    queue = null;
     session = null;
     engine?.stop?.();
     $("train-session").hidden = true;
@@ -230,6 +276,16 @@ export function initTraining({ engineUrl, askCoach, coachAvailable }) {
 
   // ---------- home
   function renderHome() {
+    const due = reviewItems();
+    const d = store.daily;
+    const doneToday = d.last === today();
+    $("train-daily").innerHTML = `
+      <button id="btn-daily" class="primary">${doneToday ? "✓ Treino do dia feito · fazer outro" : "▶ Treino do dia (~10 min)"}</button>
+      <span class="small muted">${d.streak ? `🔥 ${d.streak} ${d.streak === 1 ? "dia" : "dias"} seguidos${doneToday ? "" : " · treina hoje para não perder"}` : "Puzzles do teu plano, revisões, uma abertura e um final."}</span>
+      ${due.length ? `<button id="btn-review-due">🔁 Rever hoje: ${due.length} ${due.length === 1 ? "posição" : "posições"} (${due.filter((i) => i.type === "mistake").length} dos teus erros)</button>` : `<span class="small muted">Nada para rever hoje.</span>`}`;
+    $("btn-daily").addEventListener("click", () => startQueue("Treino do dia", dailyItems(), true));
+    $("btn-review-due")?.addEventListener("click", () => startQueue("Revisão", reviewItems()));
+    renderEvolution();
     const rec = recommend(store);
     $("train-headline").textContent = rec.headline;
     const list = $("train-plan");
@@ -289,7 +345,7 @@ export function initTraining({ engineUrl, askCoach, coachAvailable }) {
     return null;
   }
 
-  async function startPuzzles(theme) {
+  async function startPuzzles(theme, forcedId = null) {
     const my = ++token;
     if (!puzzles) {
       openSession("Táticas", "A carregar puzzles…", "w");
@@ -298,14 +354,14 @@ export function initTraining({ engineUrl, askCoach, coachAvailable }) {
       try { puzzles = await loadJson("data/puzzles.json"); } catch (err) { setFeedback(`Não consegui carregar os puzzles: ${escapeHtml(err.message)}`, "bad"); return; }
       if (my !== token) return;
     }
-    const puzzle = pickPuzzle(theme);
+    const puzzle = (forcedId && puzzles.find((p) => p[0] === forcedId)) || pickPuzzle(theme);
     if (!puzzle) return;
     const [id, fen, movesStr, rating, themes] = puzzle;
     const moves = movesStr.split(" ");
     const chess = new Chess(fen);
     const color = chess.turn() === "w" ? "b" : "w";
     const themeList = themes.split(" ").filter((t) => THEMES[t]);
-    openSession(theme === "mix" ? "Táticas: mistura" : `Táticas: ${THEMES[theme]}`,
+    openSession(forcedId ? "Revisão: puzzle que falhaste" : theme === "mix" ? "Táticas: mistura" : `Táticas: ${THEMES[theme]}`,
       `Puzzle ${rating} · jogas com as ${color === "w" ? "brancas" : "pretas"}`, color);
     session = { kind: "puzzle", theme, id, fen, moves, rating, themes: themeList, chess, index: 1, failed: false, hints: 0, interactive: false, arrows: [], highlights: [] };
     showBoard({ animate: false });
@@ -326,7 +382,7 @@ export function initTraining({ engineUrl, askCoach, coachAvailable }) {
       buttons.push(["💡 Pista", () => puzzleHint()]);
       buttons.push(["Ver solução", () => puzzleSolution()]);
     } else {
-      buttons.push(["Próximo puzzle ▶", () => startPuzzles(s.theme), true]);
+      buttons.push(nextButton("Próximo puzzle ▶", () => startPuzzles(s.theme)));
       buttons.push(["↺ Repetir", () => replayPuzzle()]);
       if (coachAvailable()) buttons.push(["🤖 Explicar a ideia", () => explainPuzzle()]);
     }
@@ -357,6 +413,8 @@ export function initTraining({ engineUrl, askCoach, coachAvailable }) {
     const expected = 1 / (1 + 10 ** ((s.rating - p.rating) / 400));
     if (!(ok && s.hints)) p.rating = Math.max(400, p.rating + 32 * ((ok ? 1 : 0) - expected));
     p.done = [...p.done.filter((id) => id !== s.id), s.id].slice(-3000);
+    schedule(p.review, s.id, ok && !s.hints);
+    p.ratings = [...p.ratings, [Date.now(), Math.round(p.rating)]].slice(-300);
     for (const t of s.themes) {
       p.themes[t] ??= { ok: 0, fail: 0 };
       p.themes[t][ok ? "ok" : "fail"]++;
@@ -555,7 +613,7 @@ export function initTraining({ engineUrl, askCoach, coachAvailable }) {
     const sans = s.path.map((u) => sanPt(chess.move(uciObj(u)).san));
     const numbered = sans.map((san, i) => (i % 2 === 0 ? `${i / 2 + 1}. ${san}` : san)).join(" ");
     setFeedback(`${s.errors ? `Linha completa com ${s.errors} ${s.errors === 1 ? "erro" : "erros"}.` : "<b>✓ Linha completa sem erros!</b>"}<br>${escapeHtml(s.name || s.family.name)}<br><span class="small">${escapeHtml(numbered)}</span>`, s.errors ? "" : "good");
-    setActions([["Outra linha ▶", () => startOpening(s.family.id), true], ["← Menu", backHome]]);
+    setActions([nextButton("Outra linha ▶", () => startOpening(s.family.id)), ["← Menu", backHome]]);
   }
 
   // ---------- endgames
@@ -632,7 +690,7 @@ export function initTraining({ engineUrl, askCoach, coachAvailable }) {
       saveStore(store);
       showBoard();
       setFeedback(text, ok ? "good" : "bad");
-      setActions([[ok ? "Outra vez ↺" : "Tentar outra vez ↺", () => startEndgame(eg.id), true], ...(!ok ? [["Ver como se faz", () => showEngineLine(before)]] : []), ["← Menu", backHome]]);
+      setActions([...(queue ? [nextButton("", null)] : []), [ok ? "Outra vez ↺" : "Tentar outra vez ↺", () => startEndgame(eg.id), !queue], ...(!ok ? [["Ver como se faz", () => showEngineLine(before)]] : []), ["← Menu", backHome]]);
     };
     if (eg.goal === "mate" && c.isCheckmate()) return end(true, `<b>✓ Xeque-mate em ${s.userMoves} lances!</b>`);
     if (c.isStalemate()) return end(eg.goal === "draw", eg.goal === "draw" ? "<b>✓ Empate por afogamento.</b>" : "<b>Afogamento!</b> O rei adversário ficou sem lances e não está em xeque: é empate. Deixa-lhe sempre uma casa livre.");
@@ -671,6 +729,162 @@ export function initTraining({ engineUrl, askCoach, coachAvailable }) {
       sans.push(sanPt(m.san));
       setFeedback(`O motor, a partir da posição antes do teu último lance: ${escapeHtml(sans.join(" "))}`);
     }
+  }
+
+  // ---------- queues: today's review and the daily training
+  let queue = null; // {label, items, index, daily}
+
+  function nextButton(label, fallback) {
+    if (queue) return [queue.index + 1 < queue.items.length ? "Próximo ▶" : "Terminar ✓", advance, true];
+    return [label, fallback, true];
+  }
+  function runItem(item) {
+    if (item.type === "puzzle") startPuzzles(item.theme, item.id);
+    else if (item.type === "mistake") startMistake(item.id);
+    else if (item.type === "opening") startOpening(item.id);
+    else if (item.type === "endgame") startEndgame(item.id);
+  }
+  function startQueue(label, items, daily = false) {
+    if (!items.length) return;
+    queue = { label, items, index: 0, daily };
+    runItem(items[0]);
+  }
+  function advance() {
+    if (!queue) return;
+    queue.index++;
+    if (queue.index < queue.items.length) return runItem(queue.items[queue.index]);
+    const finished = queue;
+    queue = null;
+    let text = `<b>✓ ${escapeHtml(finished.label)} concluído!</b>`;
+    if (finished.daily) {
+      const d = store.daily;
+      const t = today(), y = today(Date.now() - DAY);
+      if (d.last !== t) d.streak = d.last === y ? d.streak + 1 : 1;
+      d.last = t;
+      saveStore(store);
+      text += ` 🔥 ${d.streak} ${d.streak === 1 ? "dia" : "dias"} seguidos.`;
+    }
+    session.interactive = false;
+    showBoard();
+    setFeedback(text, "good");
+    setActions([["← Menu", backHome, true]]);
+  }
+
+  function reviewItems() {
+    const mistakes = loadMistakes();
+    const known = new Set(mistakes.map((m) => m.id));
+    for (const id of Object.keys(store.mistakes)) if (!known.has(id)) delete store.mistakes[id];
+    return [
+      ...dueIds(store.mistakes).map((id) => ({ type: "mistake", id })),
+      ...dueIds(store.puzzle.review).map((id) => ({ type: "puzzle", theme: "mix", id })),
+    ];
+  }
+
+  function dailyItems() {
+    const rec = recommend(store);
+    const themes = rec.items.filter((i) => i.type === "puzzles").map((i) => i.theme);
+    while (themes.length < 2) themes.push("mix");
+    const items = reviewItems().slice(0, 3);
+    for (let i = 0; i < 5; i++) items.push({ type: "puzzle", theme: themes[i < 3 ? 0 : 1] });
+    const recOpening = rec.items.find((i) => i.type === "openings");
+    const fams = (openings || []).filter((f) => !recOpening || f.color === recOpening.color);
+    if (fams.length) {
+      const least = [...fams].sort((a, b) => (store.openings[a.id]?.runs || 0) - (store.openings[b.id]?.runs || 0))[0];
+      items.push({ type: "opening", id: least.id });
+    }
+    const eg = rec.items.find((i) => i.type === "endgame")?.id || ENDGAMES.find((e) => !store.endgames[e.id]?.wins)?.id || ENDGAMES[Math.floor(Math.random() * ENDGAMES.length)].id;
+    items.push({ type: "endgame", id: eg });
+    return items;
+  }
+
+  // A position from your own games: find the move you missed.
+  async function startMistake(id) {
+    const my = ++token;
+    const m = loadMistakes().find((x) => x.id === id);
+    if (!m) return advance();
+    const chess = new Chess(m.fen);
+    const color = chess.turn();
+    const when = new Date(m.date).toLocaleDateString("pt-PT", { day: "numeric", month: "short" });
+    openSession("O teu erro", `De uma partida tua (${when}) · jogas com as ${color === "w" ? "brancas" : "pretas"}`, color);
+    session = { kind: "mistake", m, chess, interactive: true, arrows: [], highlights: [], failed: false };
+    showBoard({ animate: false });
+    setFeedback(`Nesta posição cometeste um${m.cls === "blunder" ? " erro grave" : " erro"}. Encontra o lance certo.`);
+    setActions([["💡 Pista", () => { session.highlights = [{ square: m.best.slice(0, 2), cls: "focus" }]; showBoard(); }], ["Ver solução", () => mistakeDone(false, true)], ["← Menu", backHome]]);
+    session.onUserMove = (uci) => mistakeMove(uci, my);
+  }
+
+  async function mistakeMove(uci, my) {
+    const s = session;
+    const m = s.m;
+    s.interactive = false;
+    if (uci === m.best) return mistakeDone(true);
+    if (uci === m.played) {
+      s.failed = true;
+      setFeedback(`<b>Foi isso que jogaste na partida.</b> ${escapeHtml(m.text || "")} Tenta outra vez.`, "bad");
+      s.interactive = true;
+      showBoard({ animate: false });
+      return;
+    }
+    // Another move may be just as good: let the engine judge it.
+    setFeedback("A verificar com o motor…");
+    setThinking(true);
+    const eng = await getEngine();
+    const before = await eng.search(m.fen, { movetime: 700 });
+    const after = new Chess(m.fen);
+    after.move(uciObj(uci));
+    const res = await eng.search(after.fen(), { movetime: 700 });
+    setThinking(false);
+    if (my !== token) return;
+    const best = winPercent(before?.lines?.[0]?.score);
+    const got = winPercent(negate(res?.lines?.[0]?.score));
+    if (best - got < 5) return mistakeDone(true, false, uci);
+    s.failed = true;
+    s.interactive = true;
+    showBoard({ animate: false });
+    setFeedback(`<b>Não é o melhor:</b> com esse lance as tuas hipóteses descem de ${Math.round(best)}% para ${Math.round(got)}%. Tenta outra vez.`, "bad");
+  }
+
+  async function mistakeDone(ok, gaveUp = false, altUci = null) {
+    const s = session;
+    const m = s.m;
+    const solved = ok && !s.failed;
+    schedule(store.mistakes, m.id, solved);
+    saveStore(store);
+    s.interactive = false;
+    await applyMove(altUci || m.best);
+    s.arrows = [{ from: m.played.slice(0, 2), to: m.played.slice(2, 4), color: "bad" }];
+    showBoard();
+    const head = gaveUp ? "Solução:" : altUci ? "<b>✓ Também serve!</b> O motor preferia" : solved ? "<b>✓ Encontraste!</b>" : "Certo, à segunda:";
+    setFeedback(`${head} <b>${escapeHtml(m.bestSan)}</b>. Na partida jogaste ${escapeHtml(m.playedSan)} (seta vermelha). ${escapeHtml(m.text || "")}`, solved ? "good" : "");
+    setActions([nextButton("Rever outro ▶", () => startQueue("Revisão", reviewItems())), ["← Menu", backHome]]);
+  }
+
+  // ---------- evolution charts
+  function sparkline(values, { w = 300, h = 70, color = "var(--accent)", min, max, bars = false } = {}) {
+    if (values.length < 2 && !bars) return `<p class="small muted">Ainda há poucos dados.</p>`;
+    const lo = min ?? Math.min(...values), hi = max ?? Math.max(...values);
+    const span = hi - lo || 1;
+    const x = (i) => 4 + (w - 8) * (values.length === 1 ? 0.5 : i / (values.length - 1));
+    const y = (v) => 6 + (h - 12) * (1 - (v - lo) / span);
+    if (bars) {
+      const bw = Math.max(3, (w - 8) / values.length - 3);
+      return `<svg viewBox="0 0 ${w} ${h}" class="spark">${values.map((v, i) => `<rect x="${(4 + i * (w - 8) / values.length).toFixed(1)}" y="${y(v).toFixed(1)}" width="${bw.toFixed(1)}" height="${(h - 6 - y(v)).toFixed(1)}" fill="${v ? color : "var(--border)"}" rx="2"/>`).join("")}</svg>`;
+    }
+    return `<svg viewBox="0 0 ${w} ${h}" class="spark"><polyline points="${values.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ")}" fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round"/></svg>`;
+  }
+
+  function renderEvolution() {
+    const ratings = store.puzzle.ratings.map(([, r]) => r);
+    const games = loadHistory().slice(-20);
+    const errors = games.map((g) => (g.counts?.blunder || 0) + (g.counts?.mistake || 0));
+    const avg = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
+    const half = Math.floor(errors.length / 2);
+    const trend = errors.length >= 6 ? avg(errors.slice(half)) - avg(errors.slice(0, half)) : null;
+    $("train-evolution").innerHTML = `
+      <div class="evo">
+        <div><b>Rating de puzzles</b> <span class="small muted">${ratings.length ? `${ratings[0]} → ${ratings.at(-1)}` : ""}</span>${sparkline([1000, ...ratings])}</div>
+        <div><b>Erros graves por partida</b> <span class="small muted">${trend === null ? "últimas partidas" : trend < 0 ? "a descer, boa!" : trend > 0 ? "a subir: mais treino tático" : "estável"}</span>${errors.length ? sparkline(errors, { bars: true, min: 0, color: "var(--mistake)" }) : `<p class="small muted">Joga partidas para veres a evolução.</p>`}</div>
+      </div>`;
   }
 
   // ---------- entry

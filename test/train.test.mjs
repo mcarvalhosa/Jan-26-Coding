@@ -72,3 +72,23 @@ test("puzzle prompt keeps only whitelisted fields", () => {
   assert.match(buildPuzzlePrompt(payload), /Cxe5/);
   assert.equal(sanitizePuzzle({ fen: "x" }), null);
 });
+
+test("spaced repetition: fail tomorrow, success waits longer, then learnt", async () => {
+  const { schedule } = await import("../web/js/train.js");
+  const DAY = 86400000, now = 1_000_000;
+  const map = {};
+  schedule(map, "p", true, now);
+  assert.equal(map.p, undefined, "a success on an unscheduled puzzle adds nothing");
+  schedule(map, "p", false, now);
+  assert.deepEqual(map.p, { due: now + DAY, step: 0 });
+  schedule(map, "p", true, now);
+  assert.deepEqual(map.p, { due: now + 3 * DAY, step: 1 });
+  schedule(map, "p", true, now);
+  schedule(map, "p", true, now);
+  assert.equal(map.p.step, 3);
+  schedule(map, "p", true, now);
+  assert.equal(map.p, undefined, "learnt after the last step");
+  map.m = { due: now, step: -1 };
+  schedule(map, "m", true, now);
+  assert.deepEqual(map.m, { due: now + DAY, step: 0 }, "a new mistake solved comes back tomorrow");
+});
