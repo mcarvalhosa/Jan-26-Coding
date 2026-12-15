@@ -1,5 +1,5 @@
 /* Funciona offline: guarda os ficheiros e atualiza-os em segundo plano. */
-const CACHE = 'galo-logico-v2';
+const CACHE = 'galo-logico-v3';
 const FILES = ['./', 'index.html', 'style.css', 'logic.js', 'app.js', 'worker.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 
