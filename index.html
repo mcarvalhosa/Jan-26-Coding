@@ -20,23 +20,21 @@
   <div class="app">
     <header class="top">
       <div class="brand">
-        <img src="icons/icon.svg" alt="" width="34" height="34">
+        <img src="icons/icon.svg" alt="" width="30" height="30">
         <h1>Galo Lógico</h1>
       </div>
+      <button class="timer-btn" id="btn-pause" aria-label="Pausa"><span class="pi" id="pause-icon">❚❚</span><span id="timer">0:00</span></button>
       <button class="icon-btn" id="btn-menu" aria-label="Menu e definições">☰</button>
     </header>
 
-    <nav class="diffs" id="diffs" aria-label="Dificuldade"></nav>
-
     <div class="levelbar">
       <button class="icon-btn" id="btn-prev" aria-label="Nível anterior">‹</button>
-      <button class="level-label" id="btn-levels"><span id="level-text">Nível 1</span></button>
+      <button class="level-label" id="btn-levels"><span id="level-text">Fácil · Nível 1</span></button>
       <button class="icon-btn" id="btn-next" aria-label="Nível seguinte">›</button>
-      <span class="timer" id="timer" aria-label="Tempo">0:00</span>
     </div>
 
-    <main class="play">
-      <section class="boardwrap" id="boardwrap">
+    <main class="play" id="play">
+      <section class="boardwrap">
         <div class="board" id="board" aria-label="Tabuleiro"></div>
         <div class="tray" id="tray" aria-label="Peças por colocar"></div>
         <div class="actions">
@@ -47,14 +45,18 @@
         <div class="solved-bar" id="solved-bar" hidden>
           <span id="solved-text">Resolvido!</span>
           <button id="btn-replay" class="btn small">Jogar de novo</button>
-          <button id="btn-next2" class="btn small primary">Nível seguinte</button>
+          <button id="btn-next2" class="btn small primary">Seguinte</button>
         </div>
       </section>
 
-      <section class="clues">
-        <h2>Pistas <small>toca numa pista para a riscar</small></h2>
-        <ol id="clues" class="clue-list"></ol>
+      <section class="clues" aria-label="Pistas">
+        <ol id="clues" class="cards"></ol>
       </section>
+
+      <div class="pause-cover" id="pause-cover" hidden>
+        <p>Em pausa</p>
+        <button class="btn primary" id="btn-resume">Continuar</button>
+      </div>
     </main>
   </div>
 
@@ -63,30 +65,16 @@
   <dialog id="dlg-rules">
     <form method="dialog">
       <h2>Como jogar</h2>
-      <p>Há <b>9 peças</b>: três formas (círculo, triângulo, quadrado) em três cores (vermelho, azul, amarelo). Cada combinação existe uma só vez.</p>
-      <p>O objetivo é pôr as 9 peças no tabuleiro 3×3 de forma a que <b>todas as pistas</b> se cumpram. Cada puzzle tem uma única solução, e chega-se lá só a pensar, sem adivinhar.</p>
-      <h3>Mexer nas peças</h3>
-      <ul>
-        <li>Toca numa peça e depois numa casa (ou arrasta-a).</li>
-        <li>Pôr uma peça numa casa ocupada troca as duas.</li>
-        <li>Para tirar uma peça do tabuleiro, toca nela e depois na bandeja de baixo.</li>
-        <li>Toca numa pista para a riscar quando já não precisas dela.</li>
-      </ul>
-      <h3>O que querem dizer as pistas</h3>
-      <ul>
-        <li><b>Lado a lado</b> / <b>ao lado</b>: casas encostadas por um lado (na horizontal ou na vertical). Na diagonal não conta.</li>
-        <li><b>Imediatamente à esquerda</b>: na casa colada à esquerda, na mesma linha. O mesmo para direita, acima e abaixo.</li>
-        <li><b>Numa coluna mais à esquerda</b>: em qualquer coluna mais à esquerda, colada ou não, em qualquer linha.</li>
-        <li><b>Casas do meio dos lados</b>: as 4 casas que não são cantos nem o centro.</li>
-        <li>O desenho pequeno à direita de algumas pistas mostra as casas de que a pista fala.</li>
-      </ul>
+      <p>Há <b>9 peças</b>: círculo, triângulo e quadrado, cada um em vermelho, azul e amarelo. Põe-nas todas no tabuleiro de forma a que <b>todas as cartas de pistas</b> se cumpram. Cada puzzle tem uma única solução e nunca mais de 9 pistas.</p>
+      <p>Toca numa peça e depois numa casa (ou arrasta). Pôr uma peça numa casa ocupada troca as duas. Para tirar uma peça, toca nela e depois na bandeja. Toca numa carta para a riscar.</p>
+      <h3>Como ler as cartas</h3>
+      <div class="legend" id="legend"></div>
       <h3>Botões</h3>
       <ul>
-        <li><b>Verificar</b>: diz se alguma pista já ficou impossível com as peças que puseste.</li>
+        <li><b>Verificar</b>: diz se alguma carta já ficou impossível com as peças que puseste.</li>
         <li><b>Ajuda</b>: tira uma peça mal posta ou põe uma peça certa.</li>
-        <li><b>Limpar</b>: tira todas as peças do tabuleiro.</li>
+        <li><b>❚❚</b> ao lado do tempo: pausa o jogo.</li>
       </ul>
-      <p>Há quatro dificuldades com níveis sem fim. O progresso fica guardado neste aparelho.</p>
       <div class="dlg-actions"><button class="btn primary" value="ok">Vamos jogar</button></div>
     </form>
   </dialog>
@@ -95,7 +83,9 @@
     <form method="dialog">
       <h2>Menu</h2>
       <label class="switch"><input type="checkbox" id="opt-big"> <span>Letra grande</span></label>
-      <label class="switch"><input type="checkbox" id="opt-assist"> <span>Avisar logo quando uma pista fica impossível</span></label>
+      <label class="switch"><input type="checkbox" id="opt-text"> <span>Mostrar também as pistas por escrito</span></label>
+      <label class="switch"><input type="checkbox" id="opt-timer"> <span>Mostrar o cronómetro</span></label>
+      <label class="switch"><input type="checkbox" id="opt-assist"> <span>Avisar logo quando uma carta fica impossível</span></label>
       <div class="menu-buttons">
         <button type="button" class="btn" id="btn-rules">Como jogar</button>
         <button type="button" class="btn" id="btn-stats">Estatísticas</button>
@@ -112,7 +102,8 @@
 
   <dialog id="dlg-levels">
     <form method="dialog">
-      <h2 id="levels-title">Níveis</h2>
+      <h2>Escolher nível</h2>
+      <div class="diffs" id="diffs"></div>
       <div class="level-grid" id="level-grid"></div>
       <div class="dlg-actions"><button class="btn" value="ok">Fechar</button></div>
     </form>

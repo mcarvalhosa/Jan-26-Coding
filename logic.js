@@ -1,13 +1,19 @@
 /*
  * Galo Lógico: motor do jogo.
  *
- * 9 peças (3 formas x 3 cores) num tabuleiro 3x3. Cada puzzle é um conjunto
- * de pistas com exatamente uma solução. Os puzzles são gerados de forma
- * determinística a partir de (dificuldade, nível), por isso o "Difícil nº 7"
- * é igual em qualquer telemóvel.
+ * 9 peças (3 formas x 3 cores) num tabuleiro 3x3. Cada puzzle tem no máximo
+ * 9 pistas e exatamente uma solução. Os puzzles são gerados de forma
+ * determinística a partir de (dificuldade, nível): o "Difícil nº 7" é igual
+ * em qualquer telemóvel.
  *
  * Peça p:  forma = floor(p / 3), cor = p % 3
  * Casa c:  linha = floor(c / 3), coluna = c % 3
+ *
+ * As pistas são desenhos (a interface desenha-os a partir de params):
+ *  - fix:  tabuleiro com moldura, posições exatas.        {t:'fix', k:[9 fichas], neg}
+ *  - zone: uma peça e uma zona do tabuleiro.              {t:'zone', p, z, neg}
+ *  - pat:  desenho solto, pode estar em qualquer sítio.   {t:'pat', w, h, k:[w*h fichas], rot, neg}
+ * Ficha: 'p4' peça 4, 's1' qualquer triângulo, 'c2' qualquer peça amarela, '' nada.
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -15,12 +21,13 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
+  const MAX_CLUES = 9;
+
   // ---------- básicos ----------
   const shapeOf = (p) => (p / 3) | 0;
   const colorOf = (p) => p % 3;
   const rowOf = (c) => (c / 3) | 0;
   const colOf = (c) => c % 3;
-  const attr = (p, a) => (a === 's' ? (p / 3) | 0 : p % 3);
 
   const SHAPE = ['círculo', 'triângulo', 'quadrado'];
   const SHAPE_PL = ['círculos', 'triângulos', 'quadrados'];
@@ -33,23 +40,14 @@
   const COL_MASK = [0b001001001, 0b010010010, 0b100100100];
   const CORNER_MASK = 0b101000101; // 0,2,6,8
   const EDGE_MASK = 0b010101010; // 1,3,5,7
-
-  const NB = [];
-  const DG = [];
-  for (let c = 0; c < 9; c++) {
-    let n = 0, d = 0;
-    for (let o = 0; o < 9; o++) {
-      const dr = Math.abs(rowOf(c) - rowOf(o)), dc = Math.abs(colOf(c) - colOf(o));
-      if (dr + dc === 1) n |= 1 << o;
-      if (dr === 1 && dc === 1) d |= 1 << o;
-    }
-    NB.push(n);
-    DG.push(d);
-  }
   const bitsOf = (m) => { const r = []; for (let i = 0; i < 9; i++) if ((m >> i) & 1) r.push(i); return r; };
-  const NB_LIST = NB.map(bitsOf);
 
-  // ---------- textos de zonas ----------
+  // ficha -> [tipo, valor]: tipo 0 peça, 1 forma, 2 cor
+  const TK = { p: 0, s: 1, c: 2 };
+  const tokParse = (t) => [TK[t[0]], +t[1]];
+  const matchK = (piece, kind, v) => (kind === 0 ? piece === v : kind === 1 ? ((piece / 3) | 0) === v : piece % 3 === v);
+
+  // ---------- zonas ----------
   const CELL_AT = [
     'no canto superior esquerdo', 'no meio da linha de cima', 'no canto superior direito',
     'no meio da coluna da esquerda', 'no centro', 'no meio da coluna da direita',
@@ -57,226 +55,138 @@
   ];
   const ROW_AT = ['na linha de cima', 'na linha do meio', 'na linha de baixo'];
   const COL_AT = ['na coluna da esquerda', 'na coluna do meio', 'na coluna da direita'];
-
-  // zona: {k:'cell'|'row'|'col'|'corner'|'edge', i}
   function zoneMask(z) {
     switch (z.k) {
-      case 'cell': return 1 << z.i;
       case 'row': return ROW_MASK[z.i];
       case 'col': return COL_MASK[z.i];
       case 'corner': return CORNER_MASK;
       case 'edge': return EDGE_MASK;
+      case 'cell': return 1 << z.i;
     }
     throw new Error('zona desconhecida');
   }
-  function zoneAt(z) { // "está ___"
+  function zoneAt(z) {
     switch (z.k) {
-      case 'cell': return CELL_AT[z.i];
       case 'row': return ROW_AT[z.i];
       case 'col': return COL_AT[z.i];
       case 'corner': return 'num canto';
       case 'edge': return 'numa casa do meio de um lado';
+      case 'cell': return CELL_AT[z.i];
     }
   }
-  function zoneIn(z) { // "há ___ peças ___"
-    switch (z.k) {
-      case 'row': return ROW_AT[z.i];
-      case 'col': return COL_AT[z.i];
-      case 'corner': return 'nos cantos';
-      case 'edge': return 'nas casas do meio dos lados';
-      default: return zoneAt(z);
-    }
-  }
-  const lineName = (l) => (l.k === 'row' ? ['A linha de cima', 'A linha do meio', 'A linha de baixo'] : ['A coluna da esquerda', 'A coluna do meio', 'A coluna da direita'])[l.i];
   const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
-  // Marcadores no texto (a interface troca-os por ícones):
-  //  ⟦p:i⟧ peça  ⟦s:i⟧ forma  ⟦S:i⟧ forma (plural)  ⟦c:i⟧ cor (fem.)  ⟦C:i⟧ cor (fem. plural)
-  const P = (p) => `⟦p:${p}⟧`;
-  const S1 = (v) => `⟦s:${v}⟧`;
-  const S2 = (v) => `⟦S:${v}⟧`;
-  const C1 = (v) => `⟦c:${v}⟧`;
-  const C2 = (v) => `⟦C:${v}⟧`;
-
+  // ---------- texto (para quem prefere ler, e para acessibilidade) ----------
+  // Marcadores: ⟦p:i⟧ peça  ⟦s:i⟧ forma  ⟦c:i⟧ cor (fem.); a interface troca-os por ícones.
+  function np(tok, form) { // form: 'o' (sujeito), 'de', 'nenhum'
+    const [k, v] = tokParse(tok);
+    if (k === 0) return { o: `o ⟦p:${v}⟧`, de: `do ⟦p:${v}⟧`, nenhum: `o ⟦p:${v}⟧` }[form];
+    if (k === 1) return { o: `um ⟦s:${v}⟧`, de: `de um ⟦s:${v}⟧`, nenhum: `nenhum ⟦s:${v}⟧` }[form];
+    return { o: `uma peça ⟦c:${v}⟧`, de: `de uma peça ⟦c:${v}⟧`, nenhum: `nenhuma peça ⟦c:${v}⟧` }[form];
+  }
+  function relWord(dx, dy) { // posição de A em relação a B (A - B)
+    const h = dx < 0 ? 'à esquerda' : 'à direita', v = dy < 0 ? 'acima' : 'abaixo';
+    const ax = Math.abs(dx), ay = Math.abs(dy);
+    if (ay === 0) return ax === 1 ? `imediatamente ${h}` : `duas casas ${h}`;
+    if (ax === 0) return ay === 1 ? `imediatamente ${v}` : `duas casas ${v}`;
+    return `na diagonal, ${v} e ${h}`;
+  }
   function plainText(t) {
-    return t.replace(/⟦(\w):(\d)⟧/g, (_, k, i) => {
-      i = +i;
-      return { p: pieceName(i), s: SHAPE[i], S: SHAPE_PL[i], c: COLOR_F[i], C: COLOR_FPL[i] }[k];
-    });
+    return t.replace(/⟦(\w):(\d)⟧/g, (_, k, i) => ({ p: pieceName(+i), s: SHAPE[+i], c: COLOR_F[+i] }[k]));
   }
 
-  // ---------- pistas ----------
-  // Cada pista tem: params (serializáveis), text, mask (para o mini-tabuleiro)
-  // e test(G, Q, o): G[o+casa] = peça, Q[o+peça] = casa.
-  const NUM_M = ['nenhum', 'um', 'dois', 'três'];
-  const NUM_F = ['nenhuma', 'uma', 'duas', 'três'];
+  function textOf(c) {
+    if (c.t === 'zone') return `O ⟦p:${c.p}⟧ ${c.neg ? 'não ' : ''}está ${zoneAt(c.z)}.`;
+    if (c.t === 'fix') {
+      const parts = [];
+      c.k.forEach((tok, cell) => { if (tok) parts.push(`${CELL_AT[cell]} ${c.neg ? 'não ' : ''}está ${np(tok, 'o')}`); });
+      return cap(parts.join(' e ')) + '.';
+    }
+    // pat
+    const toks = [];
+    c.k.forEach((tok, i) => { if (tok) toks.push({ tok, x: i % c.w, y: (i / c.w) | 0 }); });
+    const [A, ...rest] = toks;
+    const aPiece = A.tok[0] === 'p';
+    if (toks.length === 2 && c.rot) {
+      const B = rest[0], dx = Math.abs(A.x - B.x), dy = Math.abs(A.y - B.y);
+      const rel = dx + dy === 1 ? 'ao lado' : dx === 1 && dy === 1 ? 'na diagonal' : 'a duas casas';
+      const tail = dx + dy === 2 && (dx === 0 || dy === 0) ? ', na mesma linha ou coluna' : '';
+      if (!c.neg) return aPiece ? `${cap(np(A.tok, 'o'))} está ${rel} ${np(B.tok, 'de')}${tail}.` : `Há ${np(A.tok, 'o')} ${rel} ${np(B.tok, 'de')}${tail}.`;
+      return `${cap(np(A.tok, 'nenhum'))} ${aPiece ? 'não ' : ''}está ${rel} ${np(B.tok, 'de')}${tail}.`;
+    }
+    const rels = rest.map((B) => `${relWord(A.x - B.x, A.y - B.y)} ${np(B.tok, 'de')}`).join(' e ');
+    const extra = c.rot ? ' (o desenho pode estar rodado)' : '';
+    if (!c.neg) return (aPiece ? `${cap(np(A.tok, 'o'))} está ${rels}` : `Há ${np(A.tok, 'o')} ${rels}`) + extra + '.';
+    if (toks.length === 2) return `${cap(np(A.tok, 'nenhum'))} ${aPiece ? 'não ' : ''}está ${rels}${extra}.`;
+    return `Isto nunca acontece: ${aPiece ? np(A.tok, 'o') + ' estar' : 'haver ' + np(A.tok, 'o')} ${rels}${extra}.`;
+  }
+
+  // ---------- testes das pistas ----------
+  // test(G, Q, o): G[o+casa] = peça, Q[o+peça] = casa.
+  function rotate(w, h, k) { // 90º no sentido dos ponteiros
+    const nk = new Array(w * h).fill('');
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) nk[x * h + (h - 1 - y)] = k[y * w + x];
+    return { w: h, h: w, k: nk };
+  }
+  function placements(c) {
+    let forms = [{ w: c.w, h: c.h, k: c.k }];
+    if (c.rot) {
+      const seen = new Set([forms[0].w + ':' + forms[0].k.join(',')]);
+      let f = forms[0];
+      for (let r = 0; r < 3; r++) {
+        f = rotate(f.w, f.h, f.k);
+        const key = f.w + ':' + f.k.join(',');
+        if (!seen.has(key)) { seen.add(key); forms.push(f); }
+      }
+    }
+    const out = [];
+    for (const f of forms) {
+      for (let oy = 0; oy + f.h <= 3; oy++) for (let ox = 0; ox + f.w <= 3; ox++) {
+        const pl = [];
+        f.k.forEach((tok, i) => { if (tok) { const [kd, v] = tokParse(tok); pl.push((oy + ((i / f.w) | 0)) * 3 + ox + (i % f.w), kd, v); } });
+        out.push(pl);
+      }
+    }
+    return out;
+  }
 
   function buildClue(c) {
-    const a = c.a;
-    switch (c.t) {
-      case 'at': {
-        const m = zoneMask(c.z), p = c.p;
-        return {
-          text: `O ${P(p)} ${c.neg ? 'não ' : ''}está ${zoneAt(c.z)}.`,
-          mask: m,
-          test: c.neg ? (G, Q, o) => ((m >> Q[o + p]) & 1) === 0 : (G, Q, o) => ((m >> Q[o + p]) & 1) === 1,
-        };
-      }
-      case 'cell': {
-        const cell = c.cell, v = c.v, neg = !!c.neg;
-        const what = a === 's' ? `um ${S1(v)}` : `uma peça ${C1(v)}`;
-        return {
-          text: `${cap(CELL_AT[cell])} ${neg ? 'não ' : ''}está ${what}.`,
-          mask: 1 << cell,
-          test: (G, Q, o) => (attr(G[o + cell], a) === v) !== neg,
-        };
-      }
-      case 'lineAll': {
-        const cells = bitsOf(c.l.k === 'row' ? ROW_MASK[c.l.i] : COL_MASK[c.l.i]), v = c.v;
-        return {
-          text: `${lineName(c.l)} só tem ${a === 's' ? S2(v) : 'peças ' + C2(v)}.`,
-          mask: c.l.k === 'row' ? ROW_MASK[c.l.i] : COL_MASK[c.l.i],
-          test: (G, Q, o) => attr(G[o + cells[0]], a) === v && attr(G[o + cells[1]], a) === v && attr(G[o + cells[2]], a) === v,
-        };
-      }
-      case 'lineMix': {
-        const cells = bitsOf(c.l.k === 'row' ? ROW_MASK[c.l.i] : COL_MASK[c.l.i]);
-        return {
-          text: `${lineName(c.l)} tem uma peça de cada ${a === 's' ? 'forma' : 'cor'}.`,
-          mask: c.l.k === 'row' ? ROW_MASK[c.l.i] : COL_MASK[c.l.i],
-          test: (G, Q, o) => {
-            const x = attr(G[o + cells[0]], a), y = attr(G[o + cells[1]], a), z = attr(G[o + cells[2]], a);
-            return x !== y && y !== z && x !== z;
-          },
-        };
-      }
-      case 'group': {
-        const ps = a === 's' ? [c.v * 3, c.v * 3 + 1, c.v * 3 + 2] : [c.v, c.v + 3, c.v + 6];
-        const f = c.d === 'row' ? rowOf : colOf;
-        const who = a === 's' ? `Os três ${S2(c.v)}` : `As três peças ${C2(c.v)}`;
-        return {
-          text: `${who} estão na mesma ${c.d === 'row' ? 'linha' : 'coluna'}.`,
-          mask: 0,
-          test: (G, Q, o) => { const x = f(Q[o + ps[0]]); return f(Q[o + ps[1]]) === x && f(Q[o + ps[2]]) === x; },
-        };
-      }
-      case 'next': { // p imediatamente [L/R/U/D] de q
-        const p = c.p, q = c.q;
-        const word = { L: 'imediatamente à esquerda do', R: 'imediatamente à direita do', U: 'imediatamente acima do', D: 'imediatamente abaixo do' }[c.d];
-        let test;
-        if (c.d === 'L') test = (G, Q, o) => Q[o + q] === Q[o + p] + 1 && colOf(Q[o + p]) < 2;
-        else if (c.d === 'R') test = (G, Q, o) => Q[o + p] === Q[o + q] + 1 && colOf(Q[o + q]) < 2;
-        else if (c.d === 'U') test = (G, Q, o) => Q[o + q] === Q[o + p] + 3;
-        else test = (G, Q, o) => Q[o + p] === Q[o + q] + 3;
-        return { text: `O ${P(p)} está ${word} ${P(q)}.`, mask: 0, test };
-      }
-      case 'far': { // p numa coluna/linha mais à esquerda/direita/acima/abaixo de q
-        const p = c.p, q = c.q;
-        const word = {
-          L: 'numa coluna mais à esquerda do que o', R: 'numa coluna mais à direita do que o',
-          U: 'numa linha mais acima do que o', D: 'numa linha mais abaixo do que o',
-        }[c.d];
-        const f = c.d === 'L' || c.d === 'R' ? colOf : rowOf;
-        const less = c.d === 'L' || c.d === 'U';
-        return {
-          text: `O ${P(p)} está ${word} ${P(q)}.`,
-          mask: 0,
-          test: less ? (G, Q, o) => f(Q[o + p]) < f(Q[o + q]) : (G, Q, o) => f(Q[o + p]) > f(Q[o + q]),
-        };
-      }
-      case 'adj': {
-        const p = c.p, q = c.q, neg = !!c.neg;
-        return {
-          text: neg ? `O ${P(p)} e o ${P(q)} não estão lado a lado.` : `O ${P(p)} e o ${P(q)} estão lado a lado.`,
-          mask: 0,
-          test: (G, Q, o) => (((NB[Q[o + p]] >> Q[o + q]) & 1) === 1) !== neg,
-        };
-      }
-      case 'diag': {
-        const p = c.p, q = c.q;
-        return {
-          text: `O ${P(p)} e o ${P(q)} tocam-se só pelo canto (na diagonal).`,
-          mask: 0,
-          test: (G, Q, o) => ((DG[Q[o + p]] >> Q[o + q]) & 1) === 1,
-        };
-      }
-      case 'same': {
-        const p = c.p, q = c.q, neg = !!c.neg, f = c.d === 'row' ? rowOf : colOf;
-        const w = c.d === 'row' ? 'linha' : 'coluna';
-        return {
-          text: `O ${P(p)} e o ${P(q)} ${neg ? 'não ' : ''}estão na mesma ${w}.`,
-          mask: 0,
-          test: (G, Q, o) => (f(Q[o + p]) === f(Q[o + q])) !== neg,
-        };
-      }
-      case 'nb': { // p tem (ou não tem) ao lado uma peça com atributo v
-        const p = c.p, v = c.v, neg = !!c.neg;
-        let what;
-        if (a === 's') what = neg ? `nenhum ${S1(v)}` : `um ${S1(v)}`;
-        else what = neg ? `nenhuma peça ${C1(v)}` : `uma peça ${C1(v)}`;
-        return {
-          text: `O ${P(p)} ${neg ? 'não tem' : 'tem'} ${what} ao lado.`,
-          mask: 0,
-          test: (G, Q, o) => {
-            const l = NB_LIST[Q[o + p]];
-            let has = false;
-            for (let i = 0; i < l.length; i++) if (attr(G[o + l[i]], a) === v) { has = true; break; }
-            return has !== neg;
-          },
-        };
-      }
-      case 'count': {
-        const m = zoneMask(c.z), cells = bitsOf(m), v = c.v, n = c.n;
-        let text;
-        if (a === 's') {
-          if (n === 0) text = `Nenhum ${S1(v)} está ${zoneAt(c.z)}.`;
-          else if (n === 1) text = `Há exatamente um ${S1(v)} ${zoneIn(c.z)}.`;
-          else text = `Há exatamente ${NUM_M[n]} ${S2(v)} ${zoneIn(c.z)}.`;
-        } else {
-          if (n === 0) text = `Nenhuma peça ${C1(v)} está ${zoneAt(c.z)}.`;
-          else if (n === 1) text = `Há exatamente uma peça ${C1(v)} ${zoneIn(c.z)}.`;
-          else text = `Há exatamente ${NUM_F[n]} peças ${C2(v)} ${zoneIn(c.z)}.`;
-        }
-        return {
-          text, mask: m,
-          test: (G, Q, o) => {
-            let k = 0;
-            for (let i = 0; i < cells.length; i++) if (attr(G[o + cells[i]], a) === v) k++;
-            return k === n;
-          },
-        };
-      }
-      case 'glob': {
-        const k = c.k;
-        const T = {
-          adjColor: 'Duas peças da mesma cor nunca estão lado a lado.',
-          adjShape: 'Duas peças da mesma forma nunca estão lado a lado.',
-          rowsColor: 'Cada linha tem uma peça de cada cor.',
-          rowsShape: 'Cada linha tem uma peça de cada forma.',
-          colsColor: 'Cada coluna tem uma peça de cada cor.',
-          colsShape: 'Cada coluna tem uma peça de cada forma.',
-        };
-        return { text: T[k], mask: 0, test: GLOBAL_TEST[k] };
-      }
+    if (c.t === 'zone') {
+      const m = zoneMask(c.z), p = c.p;
+      return {
+        text: textOf(c),
+        test: c.neg ? (G, Q, o) => ((m >> Q[o + p]) & 1) === 0 : (G, Q, o) => ((m >> Q[o + p]) & 1) === 1,
+      };
+    }
+    if (c.t === 'fix') {
+      const pl = [];
+      c.k.forEach((tok, cell) => { if (tok) { const [kd, v] = tokParse(tok); pl.push(cell, kd, v); } });
+      const neg = !!c.neg;
+      return {
+        text: textOf(c),
+        test: (G, Q, o) => {
+          for (let i = 0; i < pl.length; i += 3) if (!matchK(G[o + pl[i]], pl[i + 1], pl[i + 2])) return neg;
+          return !neg;
+        },
+      };
+    }
+    if (c.t === 'pat') {
+      const pls = placements(c), neg = !!c.neg;
+      return {
+        text: textOf(c),
+        test: (G, Q, o) => {
+          for (let j = 0; j < pls.length; j++) {
+            const pl = pls[j];
+            let ok = true;
+            for (let i = 0; i < pl.length; i += 3) if (!matchK(G[o + pl[i]], pl[i + 1], pl[i + 2])) { ok = false; break; }
+            if (ok) return !neg;
+          }
+          return neg;
+        },
+      };
     }
     throw new Error('pista desconhecida: ' + c.t);
   }
-
-  const H_PAIRS = [[0, 1], [1, 2], [3, 4], [4, 5], [6, 7], [7, 8]];
-  const V_PAIRS = [[0, 3], [3, 6], [1, 4], [4, 7], [2, 5], [5, 8]];
-  const ALL_PAIRS = H_PAIRS.concat(V_PAIRS);
-  const lineDistinct = (G, o, a, x, y, z) => {
-    const p = attr(G[o + x], a), q = attr(G[o + y], a), r = attr(G[o + z], a);
-    return p !== q && q !== r && p !== r;
-  };
-  const GLOBAL_TEST = {
-    adjColor: (G, Q, o) => ALL_PAIRS.every(([x, y]) => G[o + x] % 3 !== G[o + y] % 3),
-    adjShape: (G, Q, o) => ALL_PAIRS.every(([x, y]) => ((G[o + x] / 3) | 0) !== ((G[o + y] / 3) | 0)),
-    rowsColor: (G, Q, o) => lineDistinct(G, o, 'c', 0, 1, 2) && lineDistinct(G, o, 'c', 3, 4, 5) && lineDistinct(G, o, 'c', 6, 7, 8),
-    rowsShape: (G, Q, o) => lineDistinct(G, o, 's', 0, 1, 2) && lineDistinct(G, o, 's', 3, 4, 5) && lineDistinct(G, o, 's', 6, 7, 8),
-    colsColor: (G, Q, o) => lineDistinct(G, o, 'c', 0, 3, 6) && lineDistinct(G, o, 'c', 1, 4, 7) && lineDistinct(G, o, 'c', 2, 5, 8),
-    colsShape: (G, Q, o) => lineDistinct(G, o, 's', 0, 3, 6) && lineDistinct(G, o, 's', 1, 4, 7) && lineDistinct(G, o, 's', 2, 5, 8),
-  };
 
   // ---------- aleatoriedade determinística ----------
   function hashStr(s) {
@@ -297,6 +207,14 @@
   function shuffle(rng, arr) {
     for (let i = arr.length - 1; i > 0; i--) { const j = ri(rng, i + 1); [arr[i], arr[j]] = [arr[j], arr[i]]; }
     return arr;
+  }
+  function weightedPick(rng, weights) {
+    const ks = Object.keys(weights);
+    let tot = 0;
+    for (const k of ks) tot += weights[k];
+    let r = rng() * tot;
+    for (const k of ks) { r -= weights[k]; if (r < 0) return k; }
+    return ks[ks.length - 1];
   }
 
   // ---------- todas as 9! disposições ----------
@@ -321,144 +239,115 @@
     }
   }
 
-  // ---------- geradores de pistas (verdadeiras para a solução) ----------
-  const LINES = [0, 1, 2].map((i) => ({ k: 'row', i })).concat([0, 1, 2].map((i) => ({ k: 'col', i })));
-  const ZONES_NEG = LINES.concat([{ k: 'corner' }, { k: 'edge' }, { k: 'cell', i: 4 }]);
-  const ZONES_COUNT = LINES.concat([{ k: 'corner' }, { k: 'edge' }]);
-  const randAttr = (rng) => (rng() < 0.5 ? 's' : 'c');
+  // ---------- geradores de pistas ----------
+  // Formas de desenhos soltos: dimensões e casas com ficha.
+  const SHAPES = {
+    pair: (rng) => (rng() < 0.5 ? { w: 2, h: 1, cells: [0, 1] } : { w: 1, h: 2, cells: [0, 1] }),
+    diag: (rng) => ({ w: 2, h: 2, cells: rng() < 0.5 ? [0, 3] : [1, 2] }),
+    gap: (rng) => (rng() < 0.5 ? { w: 3, h: 1, cells: [0, 2] } : { w: 1, h: 3, cells: [0, 2] }),
+    ell: (rng) => { const cells = [0, 1, 2, 3]; cells.splice(ri(rng, 4), 1); return { w: 2, h: 2, cells }; },
+  };
+  function tokFor(rng, piece, mode) {
+    const k = weightedPick(rng, mode);
+    return k === 'p' ? 'p' + piece : k === 's' ? 's' + shapeOf(piece) : 'c' + colorOf(piece);
+  }
+  function randTok(rng, mode) {
+    const k = weightedPick(rng, mode);
+    return k + (k === 'p' ? ri(rng, 9) : ri(rng, 3));
+  }
+  // Um desenho verdadeiro tirado de uma zona da solução.
+  function patFromSolution(rng, g, shapeName, rot, mode) {
+    const s = SHAPES[shapeName](rng);
+    const ox = ri(rng, 4 - s.w), oy = ri(rng, 4 - s.h);
+    const k = new Array(s.w * s.h).fill('');
+    for (const i of s.cells) k[i] = tokFor(rng, g[(oy + ((i / s.w) | 0)) * 3 + ox + (i % s.w)], mode);
+    if (!k.some((t) => t[0] === 'p') && s.cells.length === 2 && k[s.cells[0]] === k[s.cells[1]] && rot) return null;
+    return { t: 'pat', w: s.w, h: s.h, k, rot: !!rot };
+  }
+  // Um desenho que NÃO aparece na solução.
+  function patNeg(rng, g, q, shapeName, rot, mode) {
+    for (let tries = 0; tries < 12; tries++) {
+      const s = SHAPES[shapeName](rng);
+      const k = new Array(s.w * s.h).fill('');
+      for (const i of s.cells) k[i] = randTok(rng, mode);
+      const ps = k.filter((t) => t[0] === 'p');
+      if (new Set(ps).size !== ps.length) continue;
+      const c = { t: 'pat', w: s.w, h: s.h, k, rot: !!rot, neg: true };
+      if (buildClue(c).test(g, q, 0)) return c;
+    }
+    return null;
+  }
 
   const GEN = {
-    atCell: (rng, g, q) => { const p = ri(rng, 9); return { t: 'at', p, z: { k: 'cell', i: q[p] } }; },
-    atLine: (rng, g, q) => {
+    fixPiece: (rng, g, q) => { const p = ri(rng, 9), k = new Array(9).fill(''); k[q[p]] = 'p' + p; return { t: 'fix', k }; },
+    fixAttr: (rng, g) => {
+      const cell = ri(rng, 9), k = new Array(9).fill('');
+      k[cell] = rng() < 0.5 ? 's' + shapeOf(g[cell]) : 'c' + colorOf(g[cell]);
+      return { t: 'fix', k };
+    },
+    fixTwo: (rng, g) => {
+      const [a, b] = shuffle(rng, [0, 1, 2, 3, 4, 5, 6, 7, 8]), k = new Array(9).fill('');
+      for (const cell of [a, b]) k[cell] = rng() < 0.5 ? 's' + shapeOf(g[cell]) : 'c' + colorOf(g[cell]);
+      return { t: 'fix', k };
+    },
+    fixNeg: (rng, g) => {
+      const cell = ri(rng, 9), k = new Array(9).fill(''), r = rng();
+      if (r < 0.4) k[cell] = 's' + pick(rng, [0, 1, 2].filter((v) => v !== shapeOf(g[cell])));
+      else if (r < 0.8) k[cell] = 'c' + pick(rng, [0, 1, 2].filter((v) => v !== colorOf(g[cell])));
+      else k[cell] = 'p' + pick(rng, [0, 1, 2, 3, 4, 5, 6, 7, 8].filter((v) => v !== g[cell]));
+      return { t: 'fix', k, neg: true };
+    },
+    zone: (rng, g, q) => {
+      const p = ri(rng, 9), c = q[p], r = rng();
+      let z;
+      if (r < 0.4) z = { k: 'row', i: rowOf(c) };
+      else if (r < 0.8) z = { k: 'col', i: colOf(c) };
+      else z = c === 4 ? { k: 'row', i: 1 } : { k: (CORNER_MASK >> c) & 1 ? 'corner' : 'edge' };
+      return { t: 'zone', p, z };
+    },
+    zoneNeg: (rng, g, q) => {
       const p = ri(rng, 9);
-      return rng() < 0.5 ? { t: 'at', p, z: { k: 'row', i: rowOf(q[p]) } } : { t: 'at', p, z: { k: 'col', i: colOf(q[p]) } };
+      const opts = [0, 1, 2].map((i) => ({ k: 'row', i })).concat([0, 1, 2].map((i) => ({ k: 'col', i })), [{ k: 'corner' }, { k: 'edge' }]);
+      return { t: 'zone', p, z: pick(rng, opts.filter((z) => !((zoneMask(z) >> q[p]) & 1))), neg: true };
     },
-    atZone: (rng, g, q) => {
-      const p = ri(rng, 9), c = q[p];
-      if (c === 4) return null;
-      return { t: 'at', p, z: { k: (CORNER_MASK >> c) & 1 ? 'corner' : 'edge' } };
-    },
-    atNeg: (rng, g, q) => {
-      const p = ri(rng, 9);
-      const z = pick(rng, ZONES_NEG.filter((z) => !((zoneMask(z) >> q[p]) & 1)));
-      return { t: 'at', p, z, neg: true };
-    },
-    cell: (rng, g) => { const cell = ri(rng, 9), a = randAttr(rng); return { t: 'cell', cell, a, v: attr(g[cell], a) }; },
-    cellNeg: (rng, g) => {
-      const cell = ri(rng, 9), a = randAttr(rng), real = attr(g[cell], a);
-      return { t: 'cell', cell, a, v: pick(rng, [0, 1, 2].filter((x) => x !== real)), neg: true };
-    },
-    lineAll: (rng, g) => {
-      for (const l of shuffle(rng, LINES.slice())) for (const a of shuffle(rng, ['s', 'c'])) {
-        const cells = bitsOf(l.k === 'row' ? ROW_MASK[l.i] : COL_MASK[l.i]);
-        const v = attr(g[cells[0]], a);
-        if (cells.every((x) => attr(g[x], a) === v)) return { t: 'lineAll', l, a, v };
-      }
-      return null;
-    },
-    lineMix: (rng, g) => {
-      for (const l of shuffle(rng, LINES.slice())) for (const a of shuffle(rng, ['s', 'c'])) {
-        const cells = bitsOf(l.k === 'row' ? ROW_MASK[l.i] : COL_MASK[l.i]);
-        const s = new Set(cells.map((x) => attr(g[x], a)));
-        if (s.size === 3) return { t: 'lineMix', l, a };
-      }
-      return null;
-    },
-    group: (rng, g, q) => {
-      const opts = [];
-      for (const a of ['s', 'c']) for (let v = 0; v < 3; v++) for (const d of ['row', 'col']) opts.push({ a, v, d });
-      for (const o of shuffle(rng, opts)) {
-        const ps = o.a === 's' ? [o.v * 3, o.v * 3 + 1, o.v * 3 + 2] : [o.v, o.v + 3, o.v + 6];
-        const f = o.d === 'row' ? rowOf : colOf;
-        if (f(q[ps[0]]) === f(q[ps[1]]) && f(q[ps[1]]) === f(q[ps[2]])) return { t: 'group', ...o };
-      }
-      return null;
-    },
-    next: (rng, g) => {
-      const [x, y] = pick(rng, ALL_PAIRS); // x antes de y (esquerda ou acima)
-      const horiz = y === x + 1;
-      if (rng() < 0.5) return { t: 'next', p: g[x], q: g[y], d: horiz ? 'L' : 'U' };
-      return { t: 'next', p: g[y], q: g[x], d: horiz ? 'R' : 'D' };
-    },
-    far: (rng, g, q) => {
-      const p = ri(rng, 9);
-      let r = ri(rng, 8); if (r >= p) r++;
-      const opts = [];
-      if (colOf(q[p]) !== colOf(q[r])) opts.push(colOf(q[p]) < colOf(q[r]) ? 'L' : 'R');
-      if (rowOf(q[p]) !== rowOf(q[r])) opts.push(rowOf(q[p]) < rowOf(q[r]) ? 'U' : 'D');
-      return { t: 'far', p, q: r, d: pick(rng, opts) };
-    },
-    adj: (rng, g, q) => { const p = ri(rng, 9); return { t: 'adj', p, q: g[pick(rng, NB_LIST[q[p]])] }; },
-    adjNeg: (rng, g, q) => {
-      const p = ri(rng, 9);
-      const others = [0, 1, 2, 3, 4, 5, 6, 7, 8].filter((x) => x !== p && !((NB[q[p]] >> q[x]) & 1));
-      return { t: 'adj', p, q: pick(rng, others), neg: true };
-    },
-    diag: (rng, g, q) => { const p = ri(rng, 9); return { t: 'diag', p, q: g[pick(rng, bitsOf(DG[q[p]]))] }; },
-    same: (rng, g, q) => {
-      const p = ri(rng, 9), d = rng() < 0.5 ? 'row' : 'col';
-      const m = d === 'row' ? ROW_MASK[rowOf(q[p])] : COL_MASK[colOf(q[p])];
-      return { t: 'same', p, q: g[pick(rng, bitsOf(m & ~(1 << q[p])))], d };
-    },
-    sameNeg: (rng, g, q) => {
-      const p = ri(rng, 9), d = rng() < 0.5 ? 'row' : 'col';
-      const m = d === 'row' ? ROW_MASK[rowOf(q[p])] : COL_MASK[colOf(q[p])];
-      return { t: 'same', p, q: g[pick(rng, bitsOf(0x1ff & ~m))], d, neg: true };
-    },
-    nb: (rng, g, q) => {
-      const p = ri(rng, 9), a = randAttr(rng);
-      return { t: 'nb', p, a, v: attr(g[pick(rng, NB_LIST[q[p]])], a) };
-    },
-    nbNeg: (rng, g, q) => {
-      const p = ri(rng, 9), a = randAttr(rng);
-      const present = new Set(NB_LIST[q[p]].map((x) => attr(g[x], a)));
-      const free = [0, 1, 2].filter((v) => !present.has(v));
-      return free.length ? { t: 'nb', p, a, v: pick(rng, free), neg: true } : null;
-    },
-    count: (rng, g) => {
-      const z = pick(rng, ZONES_COUNT), a = randAttr(rng), v = ri(rng, 3);
-      const n = bitsOf(zoneMask(z)).filter((x) => attr(g[x], a) === v).length;
-      if (n === 3 && (z.k === 'row' || z.k === 'col')) return { t: 'lineAll', l: z, a, v };
-      return { t: 'count', z, a, v, n };
-    },
-    glob: (rng, g, q) => {
-      const ks = Object.keys(GLOBAL_TEST).filter((k) => GLOBAL_TEST[k](g, q, 0));
-      return ks.length ? { t: 'glob', k: pick(rng, ks) } : null;
-    },
+    pair: (rng, g, q, cfg) => patFromSolution(rng, g, 'pair', false, cfg.tokens),
+    pairRot: (rng, g, q, cfg) => patFromSolution(rng, g, 'pair', true, cfg.tokens),
+    diag: (rng, g, q, cfg) => patFromSolution(rng, g, 'diag', false, cfg.tokens),
+    diagRot: (rng, g, q, cfg) => patFromSolution(rng, g, 'diag', true, cfg.tokens),
+    gap: (rng, g, q, cfg) => patFromSolution(rng, g, 'gap', rng() < 0.5, cfg.tokens),
+    ell: (rng, g, q, cfg) => patFromSolution(rng, g, 'ell', rng() < 0.5, cfg.attrTokens),
+    pairNeg: (rng, g, q, cfg) => patNeg(rng, g, q, 'pair', rng() < 0.6, cfg.tokens),
+    diagNeg: (rng, g, q, cfg) => patNeg(rng, g, q, 'diag', true, cfg.tokens),
   };
 
   // ---------- dificuldades ----------
+  // tokens: que fichas usar nos desenhos (p = peça exata, s = só forma, c = só cor)
   const DIFFS = {
     facil: {
-      name: 'Fácil', policy: 'strong', sample: 6, minimize: false, maxClues: 12,
-      weights: { atCell: 2, atLine: 4, atZone: 1, cell: 3, next: 3, same: 1 },
+      name: 'Fácil', sample: 8, minimize: false,
+      tokens: { p: 1 }, attrTokens: { p: 2, s: 1, c: 1 },
+      weights: { fixPiece: 3, zone: 3, pair: 5, fixAttr: 1 },
     },
     medio: {
-      name: 'Médio', policy: 'random', sample: 6, minimize: true, maxClues: 16,
-      weights: { atCell: 1, atLine: 2, atNeg: 2, atZone: 1, cell: 2, cellNeg: 1, next: 3, same: 2, lineAll: 1, lineMix: 1, group: 1, nb: 2, count: 2 },
+      name: 'Médio', sample: 5, minimize: true,
+      tokens: { p: 5, s: 1, c: 1 }, attrTokens: { p: 2, s: 1, c: 1 },
+      weights: { fixPiece: 1, fixAttr: 2, zone: 2, zoneNeg: 1, pair: 4, pairRot: 2, diag: 1, gap: 1, pairNeg: 1 },
     },
     dificil: {
-      name: 'Difícil', policy: 'random', sample: 6, minimize: true, maxClues: 18,
-      weights: { atLine: 1, atNeg: 2, cell: 1, cellNeg: 2, next: 2, adj: 2, adjNeg: 2, diag: 1, far: 2, same: 1, sameNeg: 1, lineMix: 1, group: 1, nb: 2, nbNeg: 2, count: 3, glob: 1 },
+      name: 'Difícil', sample: 4, minimize: true,
+      tokens: { p: 3, s: 1, c: 1 }, attrTokens: { p: 1, s: 1, c: 1 },
+      weights: { fixAttr: 2, fixNeg: 1, zone: 1, zoneNeg: 2, pair: 2, pairRot: 3, diag: 1, diagRot: 2, gap: 1, ell: 1, pairNeg: 2, diagNeg: 1 },
     },
     mestre: {
-      name: 'Mestre', policy: 'weak', sample: 4, minimize: true, maxClues: 60,
-      weights: { atNeg: 2, cellNeg: 2, adj: 2, adjNeg: 3, diag: 2, far: 3, sameNeg: 2, nb: 2, nbNeg: 3, count: 3, glob: 1, lineMix: 1, next: 1 },
+      name: 'Mestre', sample: 3, minimize: true,
+      tokens: { p: 2, s: 1, c: 1 }, attrTokens: { p: 1, s: 1, c: 1 },
+      weights: { fixAttr: 2, fixTwo: 1, fixNeg: 2, zoneNeg: 2, pairRot: 3, diagRot: 2, gap: 1, ell: 2, pairNeg: 3, diagNeg: 2 },
     },
   };
 
-  function weightedPick(rng, weights) {
-    const ks = Object.keys(weights);
-    let tot = 0;
-    for (const k of ks) tot += weights[k];
-    let r = rng() * tot;
-    for (const k of ks) { r -= weights[k]; if (r < 0) return k; }
-    return ks[ks.length - 1];
-  }
-
   // Bitset (sobre as 9! disposições) das que satisfazem cada pista.
   function clueBitsets(clues) {
-    const W = Math.ceil(NPERM / 32);
+    const W = NPERM / 32;
     const bs = clues.map(() => new Uint32Array(W));
     for (let k = 0, o = 0; k < NPERM; k++, o += 9) {
       for (let j = 0; j < clues.length; j++) if (clues[j].test(PG, PQ, o)) bs[j][k >> 5] |= 1 << (k & 31);
@@ -471,52 +360,50 @@
     for (let w = 0; w < W; w++) {
       let x = 0xffffffff;
       for (let j = 0; j < idx.length; j++) { x &= bs[idx[j]][w]; if (!x) break; }
-      if (w === W - 1) x &= (1 << (NPERM & 31)) - 1 || 0xffffffff;
       while (x) { x &= x - 1; if (++n >= limit) return n; }
     }
     return n;
   }
+
+  const ORDER = { fix: 0, zone: 1, pat: 2 };
+  const sortKey = (c) => (c.neg ? 10 : 0) + ORDER[c.t] + (c.t === 'pat' && c.rot ? 0.5 : 0);
 
   function tryGenerate(cfg, rng) {
     const g = shuffle(rng, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
     const q = new Array(9);
     g.forEach((p, c) => (q[p] = c));
 
-    let surv = null; // null = todas
-    let survN = NPERM;
+    let surv = null, survN = NPERM;
     const chosen = [], keys = new Set();
     let stall = 0;
+    const limit = cfg.minimize ? MAX_CLUES + 4 : MAX_CLUES;
 
-    while (survN > 1 && chosen.length < cfg.maxClues && stall < 20) {
+    while (survN > 1 && chosen.length < limit && stall < 20) {
       const cands = [];
       for (let tries = 0; cands.length < cfg.sample && tries < 80; tries++) {
-        const params = GEN[weightedPick(rng, cfg.weights)](rng, g, q);
+        const params = GEN[weightedPick(rng, cfg.weights)](rng, g, q, cfg);
         if (!params) continue;
         const key = JSON.stringify(params);
         if (keys.has(key) || cands.some((c) => c.key === key)) continue;
-        cands.push({ params, key, clue: buildClue(params), cnt: 0 });
+        cands.push({ params, key, test: buildClue(params).test, cnt: 0 });
       }
       const nC = cands.length;
       if (surv === null) {
         for (let k = 0, o = 0; k < NPERM; k++, o += 9)
-          for (let j = 0; j < nC; j++) if (cands[j].clue.test(PG, PQ, o)) cands[j].cnt++;
+          for (let j = 0; j < nC; j++) if (cands[j].test(PG, PQ, o)) cands[j].cnt++;
       } else {
         for (let i = 0; i < survN; i++) {
           const o = surv[i] * 9;
-          for (let j = 0; j < nC; j++) if (cands[j].clue.test(PG, PQ, o)) cands[j].cnt++;
+          for (let j = 0; j < nC; j++) if (cands[j].test(PG, PQ, o)) cands[j].cnt++;
         }
       }
       const useful = cands.filter((c) => c.cnt < survN);
       if (!useful.length) { stall++; continue; }
-      let best;
-      if (cfg.policy === 'strong') best = useful.reduce((a, b) => (b.cnt < a.cnt ? b : a));
-      else if (cfg.policy === 'weak') best = useful.reduce((a, b) => (b.cnt > a.cnt ? b : a));
-      else best = pick(rng, useful);
+      const best = useful.reduce((a, b) => (b.cnt < a.cnt ? b : a)); // a que mais reduz
 
       chosen.push(best);
       keys.add(best.key);
-      const t = best.clue.test;
-      const next = new Int32Array(best.cnt);
+      const t = best.test, next = new Int32Array(best.cnt);
       let n = 0;
       if (surv === null) { for (let k = 0; k < NPERM; k++) if (t(PG, PQ, k * 9)) next[n++] = k; }
       else for (let i = 0; i < survN; i++) if (t(PG, PQ, surv[i] * 9)) next[n++] = surv[i];
@@ -526,8 +413,8 @@
     if (survN !== 1) return null;
 
     let clues = chosen;
-    if (cfg.minimize) {
-      const bs = clueBitsets(clues.map((c) => c.clue));
+    if (cfg.minimize || clues.length > MAX_CLUES) {
+      const bs = clueBitsets(clues);
       let keep = clues.map((_, i) => i);
       for (const i of shuffle(rng, keep.slice())) {
         const without = keep.filter((x) => x !== i);
@@ -535,7 +422,10 @@
       }
       clues = keep.map((i) => clues[i]);
     }
-    return { solution: g, clues: clues.map((c) => c.params) };
+    if (clues.length > MAX_CLUES) return null;
+    const params = clues.map((c) => c.params);
+    params.sort((a, b) => sortKey(a) - sortKey(b));
+    return { solution: g, clues: params };
   }
 
   const cache = new Map();
@@ -544,20 +434,19 @@
     if (cache.has(id)) return cache.get(id);
     perms();
     const cfg = DIFFS[diff];
-    const rng = mulberry32(hashStr('galo-logico|' + diff + '|' + level));
+    const rng = mulberry32(hashStr('galo-logico-2|' + diff + '|' + level));
     let res = null;
-    for (let attempt = 0; !res && attempt < 40; attempt++) res = tryGenerate(cfg, rng);
+    for (let attempt = 0; !res && attempt < 80; attempt++) res = tryGenerate(cfg, rng);
     if (!res) throw new Error('não foi possível gerar o puzzle');
     const puzzle = hydrate({ diff, level, solution: res.solution, clues: res.clues });
     cache.set(id, puzzle);
     return puzzle;
   }
 
-  // Reconstrói um puzzle a partir da forma serializável {diff, level, solution, clues:[params]}.
   function hydrate(d) {
     return {
       diff: d.diff, level: d.level, solution: d.solution.slice(),
-      clues: d.clues.map((params) => { const b = buildClue(params); return { params, text: b.text, mask: b.mask, test: b.test }; }),
+      clues: d.clues.map((params) => { const b = buildClue(params); return { params, text: b.text, test: b.test }; }),
     };
   }
   const serialize = (pz) => ({ diff: pz.diff, level: pz.level, solution: pz.solution, clues: pz.clues.map((c) => c.params) });
@@ -565,14 +454,12 @@
   // ---------- verificação ----------
   function posOf(grid) { const q = new Array(9).fill(-1); grid.forEach((p, c) => { if (p >= 0) q[p] = c; }); return q; }
 
-  // Tabuleiro completo: lista de índices das pistas que falham.
   function failing(puzzle, grid) {
     const q = posOf(grid);
     return puzzle.clues.map((c, i) => (c.test(grid, q, 0) ? -1 : i)).filter((i) => i >= 0);
   }
 
-  // Tabuleiro parcial: para cada pista, 'ok' (cumprida em qualquer caso),
-  // 'bad' (já impossível) ou 'open'.
+  // Tabuleiro parcial: 'ok' (cumprida em qualquer caso), 'bad' (já impossível) ou 'open'.
   function clueStatus(puzzle, grid) {
     const placed = [];
     grid.forEach((p, c) => { if (p >= 0) placed.push([p, c]); });
@@ -589,7 +476,6 @@
     return puzzle.clues.map((_, j) => (!anyT[j] ? 'bad' : !anyF[j] ? 'ok' : 'open'));
   }
 
-  // Número de soluções (para testes).
   function countSolutions(puzzle, limit = 2) {
     perms();
     let n = 0;
@@ -600,8 +486,8 @@
   }
 
   return {
-    DIFFS, SHAPE, SHAPE_PL, COLOR_M, COLOR_F, COLOR_FPL,
-    shapeOf, colorOf, pieceName, plainText,
+    DIFFS, MAX_CLUES, SHAPE, SHAPE_PL, COLOR_M, COLOR_F, COLOR_FPL,
+    shapeOf, colorOf, pieceName, plainText, zoneMask, buildClue,
     generate, hydrate, serialize, failing, clueStatus, countSolutions,
   };
 });

@@ -1,6 +1,6 @@
 # Galo Lógico
 
-Puzzle de lógica para o telemóvel: 9 peças (círculo, triângulo e quadrado em vermelho, azul e amarelo) num tabuleiro 3×3. Cada nível traz uma lista de pistas e só há uma forma de pôr as peças que cumpre todas.
+Puzzle de lógica para o telemóvel: 9 peças (círculo, triângulo e quadrado em vermelho, azul e amarelo) num tabuleiro 3×3. Cada nível traz no máximo 9 cartas de pistas desenhadas (posições exatas, desenhos soltos que podem estar rodados, e cartas de "isto nunca acontece") e só há uma forma de pôr as peças que cumpre todas.
 
 - 4 dificuldades (Fácil, Médio, Difícil, Mestre) com níveis sem fim.
 - Os puzzles são gerados no próprio telemóvel e são sempre iguais para o mesmo nível, por isso dá para comparar o "Difícil nº 7" com outra pessoa.
@@ -9,7 +9,7 @@ Puzzle de lógica para o telemóvel: 9 peças (círculo, triângulo e quadrado e
 
 ## Como funciona
 
-- `logic.js`: regras, tipos de pistas (com o texto em português) e gerador. Escolhe uma solução ao acaso, junta pistas verdadeiras até restar uma única disposição das 9! = 362 880 possíveis e, nos níveis acima do Fácil, retira as pistas redundantes.
+- `logic.js`: regras, tipos de pistas (com o texto em português) e gerador. Escolhe uma solução ao acaso, junta pistas verdadeiras até restar uma única disposição das 9! = 362 880 possíveis, retira as redundantes e garante que nunca há mais de 9.
 - `worker.js`: corre o gerador fora da thread principal para o ecrã não congelar.
 - `app.js`, `style.css`, `index.html`: a interface (tocar ou arrastar peças, riscar pistas, Verificar, Ajuda, temporizador, progresso guardado em `localStorage`).
 - `sw.js`, `manifest.webmanifest`, `icons/`: instalação como app e modo offline.
