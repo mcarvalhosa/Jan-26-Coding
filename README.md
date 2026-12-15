@@ -1,0 +1,30 @@
+# Galo Lógico
+
+Puzzle de lógica para o telemóvel: 9 peças (círculo, triângulo e quadrado em vermelho, azul e amarelo) num tabuleiro 3×3. Cada nível traz uma lista de pistas e só há uma forma de pôr as peças que cumpre todas.
+
+- 4 dificuldades (Fácil, Médio, Difícil, Mestre) com níveis sem fim.
+- Os puzzles são gerados no próprio telemóvel e são sempre iguais para o mesmo nível, por isso dá para comparar o "Difícil nº 7" com outra pessoa.
+- Funciona offline e pode ir para o ecrã principal como uma app.
+- Não usa servidor nem IA para jogar: é só HTML, CSS e JavaScript.
+
+## Como funciona
+
+- `logic.js`: regras, tipos de pistas (com o texto em português) e gerador. Escolhe uma solução ao acaso, junta pistas verdadeiras até restar uma única disposição das 9! = 362 880 possíveis e, nos níveis acima do Fácil, retira as pistas redundantes.
+- `worker.js`: corre o gerador fora da thread principal para o ecrã não congelar.
+- `app.js`, `style.css`, `index.html`: a interface (tocar ou arrastar peças, riscar pistas, Verificar, Ajuda, temporizador, progresso guardado em `localStorage`).
+- `sw.js`, `manifest.webmanifest`, `icons/`: instalação como app e modo offline.
+
+## Publicar no GitHub Pages
+
+Settings → Pages → *Build and deployment* → Source: **Deploy from a branch** → Branch: `galo-logico` / `(root)` → Save. Ao fim de um minuto fica em `https://<utilizador>.github.io/<repositório>/`.
+
+## Testar localmente
+
+```bash
+python3 -m http.server 8000
+# abrir http://localhost:8000
+```
+
+```bash
+node -e "const L=require('./logic.js'); const p=L.generate('mestre',1); console.log(L.countSolutions(p)); p.clues.forEach(c=>console.log(L.plainText(c.text)))"
+```

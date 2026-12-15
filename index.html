@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="pt-PT">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Galo Lógico</title>
+  <meta name="claude:search" content="Puzzle de lógica em português com nove peças (círculos, triângulos e quadrados vermelhos, azuis e amarelos) num tabuleiro 3×3. O jogador lê as pistas e coloca cada peça tocando ou arrastando até todas as pistas se cumprirem. Quatro dificuldades com níveis gerados sem fim, temporizador e ajudas. Jogo de dedução no estilo de puzzles de lógica com cartas de desafio.">
+  <meta name="description" content="Puzzle de lógica: coloca 9 peças num tabuleiro 3×3 seguindo as pistas.">
+  <meta name="theme-color" content="#2b3542">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Galo Lógico">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="top">
+      <div class="brand">
+        <img src="icons/icon.svg" alt="" width="34" height="34">
+        <h1>Galo Lógico</h1>
+      </div>
+      <button class="icon-btn" id="btn-menu" aria-label="Menu e definições">☰</button>
+    </header>
+
+    <nav class="diffs" id="diffs" aria-label="Dificuldade"></nav>
+
+    <div class="levelbar">
+      <button class="icon-btn" id="btn-prev" aria-label="Nível anterior">‹</button>
+      <button class="level-label" id="btn-levels"><span id="level-text">Nível 1</span></button>
+      <button class="icon-btn" id="btn-next" aria-label="Nível seguinte">›</button>
+      <span class="timer" id="timer" aria-label="Tempo">0:00</span>
+    </div>
+
+    <main class="play">
+      <section class="boardwrap" id="boardwrap">
+        <div class="board" id="board" aria-label="Tabuleiro"></div>
+        <div class="tray" id="tray" aria-label="Peças por colocar"></div>
+        <div class="actions">
+          <button id="btn-hint" class="btn">Ajuda</button>
+          <button id="btn-check" class="btn">Verificar</button>
+          <button id="btn-clear" class="btn">Limpar</button>
+        </div>
+        <div class="solved-bar" id="solved-bar" hidden>
+          <span id="solved-text">Resolvido!</span>
+          <button id="btn-replay" class="btn small">Jogar de novo</button>
+          <button id="btn-next2" class="btn small primary">Nível seguinte</button>
+        </div>
+      </section>
+
+      <section class="clues">
+        <h2>Pistas <small>toca numa pista para a riscar</small></h2>
+        <ol id="clues" class="clue-list"></ol>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <dialog id="dlg-rules">
+    <form method="dialog">
+      <h2>Como jogar</h2>
+      <p>Há <b>9 peças</b>: três formas (círculo, triângulo, quadrado) em três cores (vermelho, azul, amarelo). Cada combinação existe uma só vez.</p>
+      <p>O objetivo é pôr as 9 peças no tabuleiro 3×3 de forma a que <b>todas as pistas</b> se cumpram. Cada puzzle tem uma única solução, e chega-se lá só a pensar, sem adivinhar.</p>
+      <h3>Mexer nas peças</h3>
+      <ul>
+        <li>Toca numa peça e depois numa casa (ou arrasta-a).</li>
+        <li>Pôr uma peça numa casa ocupada troca as duas.</li>
+        <li>Para tirar uma peça do tabuleiro, toca nela e depois na bandeja de baixo.</li>
+        <li>Toca numa pista para a riscar quando já não precisas dela.</li>
+      </ul>
+      <h3>O que querem dizer as pistas</h3>
+      <ul>
+        <li><b>Lado a lado</b> / <b>ao lado</b>: casas encostadas por um lado (na horizontal ou na vertical). Na diagonal não conta.</li>
+        <li><b>Imediatamente à esquerda</b>: na casa colada à esquerda, na mesma linha. O mesmo para direita, acima e abaixo.</li>
+        <li><b>Numa coluna mais à esquerda</b>: em qualquer coluna mais à esquerda, colada ou não, em qualquer linha.</li>
+        <li><b>Casas do meio dos lados</b>: as 4 casas que não são cantos nem o centro.</li>
+        <li>O desenho pequeno à direita de algumas pistas mostra as casas de que a pista fala.</li>
+      </ul>
+      <h3>Botões</h3>
+      <ul>
+        <li><b>Verificar</b>: diz se alguma pista já ficou impossível com as peças que puseste.</li>
+        <li><b>Ajuda</b>: tira uma peça mal posta ou põe uma peça certa.</li>
+        <li><b>Limpar</b>: tira todas as peças do tabuleiro.</li>
+      </ul>
+      <p>Há quatro dificuldades com níveis sem fim. O progresso fica guardado neste aparelho.</p>
+      <div class="dlg-actions"><button class="btn primary" value="ok">Vamos jogar</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-menu">
+    <form method="dialog">
+      <h2>Menu</h2>
+      <label class="switch"><input type="checkbox" id="opt-big"> <span>Letra grande</span></label>
+      <label class="switch"><input type="checkbox" id="opt-assist"> <span>Avisar logo quando uma pista fica impossível</span></label>
+      <div class="menu-buttons">
+        <button type="button" class="btn" id="btn-rules">Como jogar</button>
+        <button type="button" class="btn" id="btn-stats">Estatísticas</button>
+      </div>
+      <details class="install">
+        <summary>Pôr no ecrã principal do telemóvel</summary>
+        <p><b>iPhone (Safari):</b> botão Partilhar ⬆️ e depois “Adicionar ao ecrã principal”.</p>
+        <p><b>Android (Chrome):</b> menu ⋮ e depois “Adicionar ao ecrã principal” ou “Instalar app”.</p>
+        <p>Depois abre como uma app e funciona mesmo sem internet.</p>
+      </details>
+      <div class="dlg-actions"><button class="btn primary" value="ok">Fechar</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-levels">
+    <form method="dialog">
+      <h2 id="levels-title">Níveis</h2>
+      <div class="level-grid" id="level-grid"></div>
+      <div class="dlg-actions"><button class="btn" value="ok">Fechar</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-stats">
+    <form method="dialog">
+      <h2>Estatísticas</h2>
+      <div id="stats-body"></div>
+      <div class="dlg-actions"><button class="btn primary" value="ok">Fechar</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-win">
+    <form method="dialog">
+      <div class="win-shapes" aria-hidden="true" id="win-shapes"></div>
+      <h2>Muito bem!</h2>
+      <p id="win-text"></p>
+      <div class="dlg-actions">
+        <button class="btn" value="stay">Ver tabuleiro</button>
+        <button class="btn primary" value="next">Nível seguinte</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="logic.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
