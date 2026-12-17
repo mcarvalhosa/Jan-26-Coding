@@ -127,11 +127,16 @@
   function pauseTimer() {
     if (tStart !== null && curKey) { S.times[curKey] = (S.times[curKey] || 0) + (Date.now() - tStart) / 1000; tStart = null; save(); }
   }
-  function resumeTimer() { if (tStart === null && pz && !won && !paused && !document.hidden) tStart = Date.now(); }
+  // O tempo só conta depois da primeira peça posta, e nunca com um diálogo aberto.
+  const started = () => !!curKey && ((S.times[curKey] || 0) > 0 || grid.some((x) => x >= 0));
+  const dialogOpen = () => !!document.querySelector('dialog[open]');
+  function resumeTimer() {
+    if (tStart === null && pz && !won && !paused && !document.hidden && started() && !dialogOpen()) tStart = Date.now();
+  }
   const showTime = () => { els.timer.textContent = pz ? fmtTime(elapsed()) : '0:00'; };
   setInterval(showTime, 500);
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { pauseTimer(); if (pz && !won) setPaused(true); } else resumeTimer();
+    if (document.hidden) { pauseTimer(); if (pz && !won && started()) setPaused(true); } else resumeTimer();
   });
   window.addEventListener('pagehide', pauseTimer);
 
@@ -217,6 +222,7 @@
   function commit() {
     S.boards[curKey] = grid.slice();
     save();
+    resumeTimer(); // primeira peça: o tempo começa aqui
     marks = S.assist ? L.clueStatus(pz, grid) : null;
     if (grid.every((x) => x >= 0)) {
       const fails = L.failing(pz, grid);
@@ -481,7 +487,15 @@
 
   applyPrefs();
   startLevel(S.diff, S.level[S.diff] || 1);
-  if (!S.seenRules) { S.seenRules = true; save(); openRules(); }
+  // pausa o tempo enquanto houver um diálogo aberto
+  document.querySelectorAll('dialog').forEach((d) => new MutationObserver(() => (d.open ? pauseTimer() : resumeTimer())).observe(d, { attributes: true, attributeFilter: ['open'] }));
+
+  if (!S.seenRules) {
+    S.seenRules = true; save();
+    openRules();
+    // na primeira vez, depois das regras, escolhe-se o nível
+    dlg('dlg-rules').addEventListener('close', () => { pickDiff = S.diff; renderLevelPicker(); dlg('dlg-levels').showModal(); }, { once: true });
+  }
 
   try {
     if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

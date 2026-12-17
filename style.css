@@ -213,6 +213,7 @@ dialog ul { padding-left: 1.2em; margin: 6px 0; }
 }
 .diffs button { border: 0; background: transparent; border-radius: 10px; padding: 9px 2px; font-weight: 600; color: var(--muted); font-size: .92rem; }
 .diffs button.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+.pick-hint { margin: -4px 0 12px; color: var(--muted); font-size: .9rem; }
 .level-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 6px; max-height: 50vh; overflow: auto; padding: 2px; }
 .level-grid button { height: 48px; border-radius: 10px; border: 1px solid var(--line); background: #fff; font-weight: 600; }
 .level-grid button.done { background: var(--ok-bg); border-color: #a6d4b8; color: var(--ok); }
