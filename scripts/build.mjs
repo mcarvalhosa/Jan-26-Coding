@@ -25,15 +25,27 @@ function listFiles(dir) {
   });
 }
 
-const files = listFiles(dist).filter((p) => !p.endsWith("sw.js")).sort();
-const hash = createHash("sha256");
-for (const file of files) hash.update(relative(dist, file)).update(readFileSync(file));
-const version = hash.digest("hex").slice(0, 12);
-const assets = ["./", ...files.map((f) => relative(dist, f)).filter((f) => !f.endsWith("COPYING.txt"))];
+const files = listFiles(dist).map((p) => relative(dist, p))
+  .filter((f) => f !== "sw.js" && !f.endsWith("COPYING.txt")).sort();
+const isHeavy = (f) => f.startsWith("engine/") || f.startsWith("data/");
+const heavy = files.filter(isHeavy);
+const core = files.filter((f) => !isHeavy(f));
+
+function hashOf(list) {
+  const hash = createHash("sha256");
+  for (const file of list) hash.update(file).update(readFileSync(join(dist, file)));
+  return hash.digest("hex").slice(0, 12);
+}
+const heavyVersion = hashOf(heavy);
+// The big files, stored for offline use by js/offline.js.
+writeFileSync(join(dist, "offline.json"), JSON.stringify({ cache: `xadrez-motor-${heavyVersion}`, files: heavy }));
 
 const swPath = join(dist, "sw.js");
-writeFileSync(swPath, readFileSync(swPath, "utf8")
+const sw = readFileSync(swPath, "utf8");
+const version = createHash("sha256").update(hashOf(core)).update(heavyVersion).update(sw).digest("hex").slice(0, 12);
+writeFileSync(swPath, sw
   .replace("__VERSION__", version)
-  .replace("__ASSETS__", JSON.stringify(assets, null, 2)));
+  .replace("__HEAVY_VERSION__", heavyVersion)
+  .replace("__CORE__", JSON.stringify(["./", ...core, "offline.json"], null, 2)));
 
-console.log(`dist/ pronto: ${files.length + 1} ficheiros, versão ${version}`);
+console.log(`dist/ pronto: ${files.length + 3} ficheiros, versão ${version}`);

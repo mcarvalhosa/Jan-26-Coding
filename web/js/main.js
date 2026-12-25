@@ -1,3 +1,4 @@
+import { prepareOffline } from "./offline.js";
 import { Chess } from "./vendor/chess.js";
 import { Board } from "./board.js";
 import { Engine, formatScore, negate, winPercent } from "./engine.js";
@@ -1028,7 +1029,7 @@ async function main() {
   board.setPosition(positionOf(state.game), { animate: false });
 
   if (!window.claude && "serviceWorker" in navigator && location.protocol === "https:") {
-    navigator.serviceWorker.register("sw.js").catch((err) => console.warn("Service worker", err));
+    prepareOffline();
   }
   setStatus("A carregar o motor Stockfish…");
   $("opt-ai").disabled = true;
