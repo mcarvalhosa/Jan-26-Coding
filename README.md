@@ -18,6 +18,12 @@ Puzzle de lógica para o telemóvel: 9 peças (círculo, triângulo e quadrado e
 
 Settings → Pages → *Build and deployment* → Source: **Deploy from a branch** → Branch: `galo-logico` / `(root)` → Save. Ao fim de um minuto fica em `https://<utilizador>.github.io/<repositório>/`.
 
+## Treinador de Xadrez (`xadrez/`)
+
+A pasta `xadrez/` é a versão compilada do Treinador de Xadrez, publicada no mesmo site em `.../xadrez/`, com o seu próprio service worker. Não a edites à mão: o código está no branch `claude/chess-analyzer-realtime-tips-av4mmi`. Para atualizar, corre lá `npm ci && npm run build` e substitui `xadrez/` pelo conteúdo de `dist/`.
+
+As caches dos dois service workers partilham a mesma origem, por isso cada um só apaga as que têm o seu prefixo (`galo-logico-` e `xadrez-`).
+
 ## Testar localmente
 
 ```bash

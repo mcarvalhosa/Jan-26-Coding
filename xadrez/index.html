@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="pt-PT">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Treinador de Xadrez</title>
+  <meta name="theme-color" content="#3b7a57">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Xadrez">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="stylesheet" href="css/pieces.css">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>♞ Treinador de Xadrez</h1>
+      <span id="status" class="status">A carregar…</span>
+    </div>
+    <nav class="tabs" aria-label="Modo">
+      <button data-tab="play" aria-pressed="true">♟ Jogar</button>
+      <button data-tab="train" aria-pressed="false">🎯 Treino</button>
+    </nav>
+    <span id="header-level" class="header-level"></span>
+  </header>
+
+  <main class="layout" id="view-play">
+    <section class="board-area">
+      <div class="player-tag" id="tag-top">Bot</div>
+      <div class="board-row">
+        <div class="evalbar" id="evalbar" title="Avaliação do motor">
+          <div class="evalbar-fill" id="evalbar-fill"></div>
+          <span class="evalbar-label" id="evalbar-label">0.0</span>
+        </div>
+        <div class="board-wrap">
+          <div id="board"></div>
+          <div id="thinking" class="thinking" hidden>a analisar…</div>
+        </div>
+      </div>
+      <div class="player-tag" id="tag-bottom">Tu</div>
+
+      <div id="preview-bar" class="preview-bar" hidden>
+        <div class="preview-title" id="preview-title"></div>
+        <div class="preview-moves" id="preview-moves"></div>
+        <div class="preview-controls">
+          <button data-preview="start" title="Início">⏮</button>
+          <button data-preview="prev" title="Anterior">◀</button>
+          <button data-preview="play" id="preview-play" title="Reproduzir">▶</button>
+          <button data-preview="next" title="Seguinte">▶|</button>
+          <button data-preview="preverr" title="Erro anterior" hidden>⟵ erro</button>
+          <button data-preview="nexterr" title="Erro seguinte" hidden>erro ⟶</button>
+          <button data-preview="exit" class="primary">Voltar ao jogo</button>
+        </div>
+      </div>
+
+      <div class="board-actions">
+        <button id="btn-hint">💡 Pedir pista</button>
+        <button id="btn-whatif" aria-pressed="false" title="Experimenta um lance sem o jogar: vês a resposta do motor e a avaliação">🔮 E se…?</button>
+        <button id="btn-undo" title="Desfazer o teu último lance">↶ Voltar</button>
+      </div>
+    </section>
+
+    <section class="side">
+      <div class="panel" id="panel-coach">
+        <h2>Treinador</h2>
+        <div id="confirm" class="confirm" hidden></div>
+        <div id="hints" class="hints"><p class="muted">Faz o teu lance. Pede uma pista se quiseres ajuda.</p></div>
+        <div id="review" class="review" hidden></div>
+      </div>
+
+      <div class="panel" id="panel-engine">
+        <h2>Motor <small id="engine-depth"></small></h2>
+        <ol id="lines" class="lines"></ol>
+        <p class="muted small">Clica numa linha para ver a simulação no tabuleiro.</p>
+      </div>
+
+      <div class="panel">
+        <h2>Lances</h2>
+        <ol id="moves" class="moves"></ol>
+        <div id="result" class="result" hidden></div>
+        <button id="btn-review" class="wide" disabled>📋 Rever a partida</button>
+      </div>
+
+      <div class="panel" id="panel-game" hidden>
+        <h2>Revisão da partida</h2>
+        <div id="game-review"></div>
+      </div>
+
+      <div class="panel">
+        <h2>Novo jogo</h2>
+        <div class="form-row">
+          <label>Cor
+            <select id="opt-color">
+              <option value="w">Brancas</option>
+              <option value="b">Pretas</option>
+              <option value="random">Aleatório</option>
+            </select>
+          </label>
+          <label>Nível do bot
+            <select id="opt-level"></select>
+          </label>
+        </div>
+        <button id="btn-new" class="primary wide">Começar</button>
+
+        <h3>Ajudas</h3>
+        <label class="toggle"><input type="checkbox" id="opt-live" checked> Avaliação ao vivo (barra e linhas do motor)</label>
+        <label class="toggle"><input type="checkbox" id="opt-arrow"> Mostrar seta do melhor lance</label>
+        <label class="toggle"><input type="checkbox" id="opt-warn" checked> Avisar antes de um erro grave</label>
+        <label class="toggle"><input type="checkbox" id="opt-pause" checked> Pausar depois dos meus erros (o bot espera)</label>
+        <label class="toggle"><input type="checkbox" id="opt-ai"> Explicação com IA automática nos erros</label>
+        <label class="code-row" id="ai-code-row" hidden>Código do treinador IA
+          <input type="password" id="opt-ai-code" autocomplete="off" placeholder="o código que definiste na Cloudflare">
+        </label>
+      </div>
+    </section>
+  </main>
+
+  <main id="view-train" hidden>
+    <section id="train-home" class="train-home">
+      <div class="panel plan">
+        <h2>Plano recomendado</h2>
+        <div id="train-daily" class="daily"></div>
+        <p id="train-headline"></p>
+        <ol id="train-plan" class="plan-list"></ol>
+      </div>
+      <div class="panel">
+        <h2>Evolução</h2>
+        <div id="train-evolution"></div>
+      </div>
+      <div class="panel">
+        <h2>Táticas por tema</h2>
+        <p id="train-puzzle-stats" class="small muted"></p>
+        <div id="train-themes" class="chips"></div>
+        <p class="small muted">Puzzles reais da base de dados pública do Lichess.</p>
+      </div>
+      <div class="panel">
+        <h2>Aberturas</h2>
+        <h3>Com as brancas</h3>
+        <div id="train-openings-w" class="chips"></div>
+        <h3>Com as pretas</h3>
+        <div id="train-openings-b" class="chips"></div>
+      </div>
+      <div class="panel">
+        <h2>Finais essenciais</h2>
+        <div id="train-endgames" class="chips"></div>
+        <p class="small muted">Jogas contra o Stockfish no máximo. Cada final tem um objetivo: ganhar ou segurar o empate.</p>
+      </div>
+    </section>
+
+    <section id="train-session" class="layout" hidden>
+      <div class="board-area">
+        <div class="board-wrap">
+          <div id="train-board"></div>
+          <div id="train-thinking" class="thinking" hidden>a pensar…</div>
+        </div>
+      </div>
+      <div class="side">
+        <div class="panel" id="train-panel">
+          <h2 id="train-title"></h2>
+          <p id="train-subtitle" class="small muted"></p>
+          <div id="train-feedback" class="train-feedback"></div>
+          <div id="train-actions" class="review-actions"></div>
+          <p id="train-ai" class="ai-text" hidden></p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
