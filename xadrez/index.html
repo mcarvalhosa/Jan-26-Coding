@@ -149,6 +149,21 @@
         <div id="train-endgames" class="chips"></div>
         <p class="small muted">Jogas contra o Stockfish no máximo. Cada final tem um objetivo: ganhar ou segurar o empate.</p>
       </div>
+      <div class="panel" id="panel-backup">
+        <h2>Exportar e importar o histórico</h2>
+        <p class="small muted">Leva as partidas, os erros e o treino para outro dispositivo ou browser. Importar junta ao que já tens, não apaga nada.</p>
+        <div class="review-actions">
+          <button id="btn-backup-copy">Copiar histórico</button>
+          <button id="btn-backup-file">Guardar em ficheiro</button>
+        </div>
+        <h3>Importar</h3>
+        <textarea id="backup-text" rows="3" aria-label="Histórico copiado" placeholder="Cola aqui o histórico copiado" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+        <div class="review-actions">
+          <button id="btn-backup-import" class="primary">Importar o texto</button>
+          <label class="file-button">Importar um ficheiro<input type="file" id="backup-file" accept=".json,application/json,text/plain"></label>
+        </div>
+        <p id="backup-msg" class="small" role="status"></p>
+      </div>
     </section>
 
     <section id="train-session" class="layout" hidden>

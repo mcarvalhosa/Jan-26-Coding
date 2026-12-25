@@ -6,7 +6,7 @@
 // retries and shows the progress. That cache is named after its contents, so
 // app updates don't download the engine again. The build fills in the
 // placeholders.
-const CACHE = "xadrez-ad574436fd31";
+const CACHE = "xadrez-d9953930a989";
 const HEAVY_CACHE = "xadrez-motor-055bc7f9ce69";
 const CORE = [
   "./",
@@ -17,6 +17,7 @@ const CORE = [
   "icons/icon-512.png",
   "icons/icon.svg",
   "index.html",
+  "js/backup.js",
   "js/board.js",
   "js/coach/prompt.js",
   "js/coach/review.js",

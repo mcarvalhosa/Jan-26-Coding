@@ -1,3 +1,4 @@
+import { initBackup } from "./backup.js";
 import { prepareOffline } from "./offline.js";
 import { Chess } from "./vendor/chess.js";
 import { Board } from "./board.js";
@@ -1064,6 +1065,10 @@ async function main() {
   };
   setTimeout(tuckHeader, 300);
   document.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+  if (initBackup()) {
+    showTab("train");
+    requestAnimationFrame(() => $("panel-backup").scrollIntoView({ block: "center" }));
+  }
   document.addEventListener("click", (e) => { if (e.target.closest?.("#btn-train-errors")) showTab("train"); });
   $("btn-review").addEventListener("click", () => {
     state.gameReview = state.gameReview?.open ? { ...state.gameReview, open: false } : { open: true, lesson: state.gameReview?.lesson || null, loading: false };
